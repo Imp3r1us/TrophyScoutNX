@@ -391,6 +391,89 @@ void unrealReflection(const Image& img, std::vector<UeEnum>& enums, std::vector<
     }
 }
 
+// Sorted (slot, target) relocations, for lookups.
+struct Relocs {
+    std::vector<std::pair<u64, u64>> v;
+    explicit Relocs(const Image& img) : v(img.relative) { std::sort(v.begin(), v.end()); }
+    u64 at(u64 slot) const {   // 0 when not relocated
+        auto it = std::lower_bound(v.begin(), v.end(), std::pair<u64, u64>(slot, 0));
+        return it != v.end() && it->first == slot ? it->second : 0;
+    }
+};
+
+// Addresses a function's first instructions build with adrp + add / ldr.
+std::vector<u64> codeRefs(const Image& img, u64 f, int n) {
+    std::vector<u64> out;
+    for (int k = 0; k < n; ++k) {
+        const u64 a = f + 4ull * k;
+        const u32 w = img.rd32(a);
+        if ((w & 0x9F000000u) != 0x90000000u) continue;
+        s64 imm = static_cast<s64>((((w >> 5) & 0x7FFFF) << 2) | ((w >> 29) & 3));
+        if (imm & (1 << 20)) imm -= (1 << 21);
+        const u64 page = (a & ~0xFFFull) + static_cast<u64>(imm << 12);
+        const u32 rd = w & 31;
+        for (int j = 1; j < 4; ++j) {
+            const u32 x = img.rd32(a + 4ull * j);
+            if ((x & 0xFFC00000u) == 0x91000000u && ((x >> 5) & 31) == rd) {
+                out.push_back(page + ((x >> 10) & 0xFFF));
+                break;
+            }
+            if ((x & 0xFFC00000u) == 0xF9400000u && ((x >> 5) & 31) == rd) {
+                out.push_back(page + ((x >> 10) & 0xFFF) * 8);
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+// UHT's FFunctionParams for a UFUNCTION (found by its name string) has a
+// PropertyArray of FPropertyParams {NameUTF8, ..., Z_Construct_UEnum_X for an enum}; that function builds the
+// UEnum from FEnumParams, whose name is the enum's. Returns the parameter that has enum_name's type, or "".
+std::string ueEnumParam(const Image& img, const Relocs& rel, const std::string& name, const std::string& enum_name) {
+    const u64 text_end = img.text_off + img.text_size, ro_end = img.ro_off + img.ro_size;
+    // Every copy of the name (the native pair and UHT's params may use different ones).
+    std::vector<u64> copies;
+    const std::string key = std::string(1, '\0') + name + std::string(1, '\0');
+    const u8* begin = img.mem.data() + img.ro_off;
+    const u8* end = begin + img.ro_size;
+    for (const u8* p = begin; (p = std::search(p, end, key.begin(), key.end())) != end; ++p) {
+        copies.push_back(static_cast<u64>(p - img.mem.data()) + 1);
+    }
+    for (const auto& r : rel.v) {
+        if (std::find(copies.begin(), copies.end(), r.second) == copies.end()) continue;
+        const u64 slot = r.first;
+        const u64 next = rel.at(slot + 8);
+        if (next && next >= img.text_off && next < text_end) continue;   // the native pair itself (.text starts at 0)
+        for (int k = 1; k < 6; ++k) {
+            const u64 arr = rel.at(slot + 8ull * k);   // UHT's tables live in .data.rel.ro (the end of .rodata)
+            if (arr < img.ro_off || arr >= img.mapped || !rel.at(arr)) continue;
+            for (int j = 0; j < 16; ++j) {
+                const u64 prop = rel.at(arr + 8ull * j);
+                if (!prop) break;
+                const u64 pname = rel.at(prop);
+                if (pname < img.ro_off || pname >= ro_end) break;
+                for (int m = 1; m < 8; ++m) {
+                    const u64 f = rel.at(prop + 8ull * m);
+                    if (!f) continue;
+                    if (f < img.text_off || f >= text_end) break;
+                    for (u64 a : codeRefs(img, f, 48)) {
+                        for (int e = 0; e < 12; ++e) {
+                            const u64 str = rel.at(a + 8ull * e);
+                            if (str >= img.ro_off && str < ro_end && cstrAt(img, str, 160) == enum_name) {
+                                return cstrAt(img, pname, 160);
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+            break;
+        }
+    }
+    return std::string();
+}
+
 s64 branchOffset(u32 w) {
     s64 off = w & 0x3FFFFFF;
     if (off & 0x2000000) off -= 0x4000000;
@@ -671,13 +754,20 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
         for (const auto& rel : img.relative) {
             if (rel.second >= img.text_off && rel.second < img.text_off + img.text_size) bump(rel.second);
         }
+        const Relocs sorted(img);
         for (const auto& c : calls) {
             const u64 addr = c.second.first;
             const u32 n = std::lower_bound(refs.begin(), refs.end(), std::make_pair(addr, 0u))->second;
-            const std::string what = c.first.name + "(" + best_enum + ")";
+            const std::string what = c.first.name + "(" + best_enum + ")";   // renamed below with the parameter
             if (n > 2) {
                 r.log.push_back("  left out " + what + ": its code at " + hexOf(addr) + " is reached from " +
                                 std::to_string(n) + " places (shared)");
+                continue;
+            }
+            // Its parameter must be of the achievement enum (UHT's parameter list says so).
+            const std::string param = ueEnumParam(img, sorted, c.first.name, best_enum);
+            if (param.empty()) {
+                r.log.push_back("  left out " + c.first.name + ": no parameter of type " + best_enum);
                 continue;
             }
             const u32 first = img.rd32(addr);
@@ -686,7 +776,7 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
                 continue;
             }
             Candidate cand;
-            cand.t.method = what;
+            cand.t.method = c.first.name + "(" + param + ")";
             cand.t.address = addr;
             cand.t.arg_register = c.second.second;
             cand.t.first_instruction = first;
