@@ -33,7 +33,7 @@ int main(int argc, char** argv) {
         const il2cpp::TypeDef td = md.type(t);
         byval[td.byval_type] = td.full();
     }
-    const char* keys[] = {"achiev", "troph", "steamuserstats", "achmgr.", "achtype"};
+    const char* keys[] = {"achiev", "achiv", "acheiv", "troph", "steamuserstats", "achmgr.", "achtype"};
     for (size_t i = 0; i < md.methodCount(); ++i) {
         const il2cpp::MethodDef d = md.method(i);
         const std::string owner = md.type(static_cast<size_t>(d.declaring_type)).full();

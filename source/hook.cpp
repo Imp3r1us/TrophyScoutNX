@@ -282,7 +282,7 @@ bool unlockingName(const std::string& method, const std::string& type, std::stri
             return false;
         }
     }
-    const char* other_platforms[] = {"steam", "xbox", "gdk", "ps4", "ps5", "playstation", "gog", "epic", "uwp",
+    const char* other_platforms[] = {"steam", "xbox", "gdk", "ps3", "ps4", "ps5", "vita", "playstation", "gog", "epic", "uwp",
                                      "winplatform", "windows"};
     for (const char* p : other_platforms) {
         if (contains(t, p)) {
@@ -401,7 +401,7 @@ void unrealReflection(const Image& img, std::vector<UeEnum>& enums, std::vector<
             const u64 code = img.rd64(r.first + 8);
             if (code < img.text_off || code >= text_end) continue;
             const std::string l = lower(s);
-            if (!contains(l, "achiev") && !contains(l, "troph")) continue;
+            if (!analyzer::achievementWord(l)) continue;
             if (std::none_of(functions.begin(), functions.end(), [&](const UeFunction& f) { return f.thunk == code; })) {
                 functions.push_back(UeFunction{s, code});
             }
@@ -753,7 +753,7 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
         const std::string l = lower(name);
         const int platform = contains(lower(owner), "platform") ? 4 : 0;
         return platform + (contains(l, "unlock") || contains(l, "trigger") || contains(l, "award") || contains(l, "grant") ? 2 : 1) +
-               (contains(l, "achiev") || contains(l, "troph") ? 1 : 0);
+               (analyzer::achievementWord(l) ? 1 : 0);
     };
     std::vector<Candidate> best;
     std::vector<il2cpp::EnumMember> best_members;
@@ -913,6 +913,61 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
         return addr;
     };
 
+    // Does this metadata belong to this main? Most property accessors are a load or store through x0 and a ret: at
+    // the right slots far more of them are than one or two slots off. A base game's metadata with an update's main
+    // (the update's RomFS couldn't be read) gives no such peak: the hooks would patch other functions.
+    {
+        auto slotCode = [&](const il2cpp::MethodDef& m, s64 d) -> u64 {
+            Module mod;
+            s64 slot;
+            if (md.methodIndexUsable()) {
+                if (m.method_index < 0) return 0;
+                mod = global;
+                slot = m.method_index + d;
+            } else {
+                const std::string image = md.imageOfType(m.declaring_type);
+                auto it = std::find_if(modules.begin(), modules.end(), [&](const auto& p) { return p.first == image; });
+                if (it != modules.end()) {
+                    mod = it->second;
+                } else {
+                    findModule(img, image, mod);
+                    modules.emplace_back(image, mod);
+                }
+                slot = static_cast<s64>(m.token & 0xFFFFFF) - 1 + d;
+            }
+            if (mod.count == 0 || slot < 0 || slot >= static_cast<s64>(mod.count)) return 0;
+            return img.rd64(mod.pointers + static_cast<u64>(slot) * 8);
+        };
+        auto accessor = [&](u64 a) {
+            if (a < img.text_off || a + 8 > img.text_off + img.text_size) return false;
+            const u32 w = img.rd32(a);
+            return img.rd32(a + 4) == 0xD65F03C0u && (w & 0x3B000000u) == 0x39000000u && ((w >> 5) & 31) == 0;
+        };
+        size_t at[5] = {}, sampled = 0;
+        for (size_t i = 0; i < md.methodCount() && sampled < 4000; ++i) {
+            const il2cpp::MethodDef m = md.method(i);
+            if (m.name.compare(0, 4, "get_") != 0 && m.name.compare(0, 4, "set_") != 0) continue;
+            ++sampled;
+            for (s64 d = -2; d <= 2; ++d) at[d + 2] += accessor(slotCode(m, d));
+        }
+        if (!md.methodIndexUsable()) {   // per image: its table has one slot per method of the image
+            size_t n = 0;
+            for (size_t i = 0; i < md.methodCount(); ++i) n += md.imageOfType(md.method(i).declaring_type) == "Assembly-CSharp.dll";
+            Module mod;
+            findModule(img, "Assembly-CSharp.dll", mod);
+            r.log.push_back("metadata check: Assembly-CSharp.dll has " + std::to_string(n) + " methods, main's table " +
+                            std::to_string(mod.count));
+        }
+        const size_t off = std::max({at[0], at[1], at[3], at[4]});
+        r.log.push_back("metadata check: " + std::to_string(at[2]) + " of " + std::to_string(sampled) +
+                        " property accessors are one load / store at their slot, " + std::to_string(off) + " at most one or two off");
+        if (sampled >= 200 && at[2] < 2 * off + 10) {
+            r.why = "global-metadata.dat doesn't match main (probably the base game's, with the update's main): start the "
+                    "game, open TrophyScout from the album and press - to take it from the game's memory, then analyze again";
+            return r;
+        }
+    }
+
     // 1. Methods taking an achievement enum.
     for (const il2cpp::Enum& e : md.enums()) {
         const std::string full = e.ns.empty() ? e.name : e.ns + "." + e.name;
@@ -972,7 +1027,7 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
             if (m.param_count < 1 || md.param(static_cast<size_t>(m.param_start)).type != string_type) continue;
             const il2cpp::TypeDef owner = md.type(static_cast<size_t>(m.declaring_type));
             const std::string where = lower(owner.full() + "." + m.name);
-            if (!contains(where, "achiev") && !contains(where, "troph")) continue;
+            if (!analyzer::achievementWord(where)) continue;
             Candidate c;
             c.t.method = owner.full() + "." + m.name + "(" + md.param(static_cast<size_t>(m.param_start)).name + ")";
             std::string reason;
@@ -1545,7 +1600,7 @@ Result makeGameMaker(const std::string& main_nso, const std::vector<std::string>
     const GmFunc* script = nullptr;
     for (const GmFunc& f : table) {
         const std::string l = lower(f.name);
-        if (l.rfind("gml_script_", 0) != 0 || (!contains(l, "achiev") && !contains(l, "troph"))) continue;
+        if (l.rfind("gml_script_", 0) != 0 || (!analyzer::achievementWord(l))) continue;
         bool verb = false, bad = false;
         for (const char* v : verbs) verb = verb || contains(l, v);
         for (const char* n : not_words) bad = bad || contains(l, n);
@@ -1814,7 +1869,7 @@ Result makeNative(const std::string& main_nso, const std::vector<std::string>& s
         NativeName n;
         if (!demangleFirst(mangled, n) || !n.kind) continue;
         const std::string full = n.scope.empty() ? n.name : n.scope + "::" + n.name;
-        if (!contains(lower(full), "achiev") && !contains(lower(full), "troph")) continue;
+        if (!analyzer::achievementWord(lower(full))) continue;
         std::string reason;
         if (!unlockingName(n.name, n.scope, reason)) {
             r.log.push_back("  left out " + full + ": " + reason);

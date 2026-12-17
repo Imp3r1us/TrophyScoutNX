@@ -61,8 +61,17 @@ bool hasTroph(const std::string& l) {
     return false;
 }
 
+} // namespace
+
+// achievement, with the misspellings games ship with (Ittle Dew: UnlockAchivement, Achivement), or trophy.
+bool achievementWord(const std::string& l) {
+    return contains(l, "achiev") || contains(l, "achiv") || contains(l, "acheiv") || hasTroph(l);
+}
+
+namespace {
+
 bool hasAchievementToken(const std::string& l) {
-    return contains(l, "achiev") || hasTroph(l) || startsWith(l, "ach_") || startsWith(l, "ach.");
+    return achievementWord(l) || startsWith(l, "ach_") || startsWith(l, "ach.");
 }
 
 std::string hex(u64 v, int width = 8) {
@@ -307,7 +316,7 @@ bool extractStrings(FILE* fp, const NsoSegmentInfo& seg, u64 skip_begin, u64 ski
 }
 
 const char* symbolCategory(const std::string& raw_lower, bool imported) {
-    if (contains(raw_lower, "achiev") || contains(raw_lower, "troph") || contains(raw_lower, "unlock")) {
+    if (achievementWord(raw_lower) || contains(raw_lower, "unlock")) {
         return "achievement";
     }
     if (contains(raw_lower, "crypt") || contains(raw_lower, "aes") || contains(raw_lower, "cipher") ||
@@ -625,7 +634,8 @@ bool looksLikeAchievementId(const std::string& s) {
 
     // Something has to be left once the achievement word is gone: "Achievement_BossRush", "ACH_12".
     size_t token_len = 0;
-    const char* tokens[] = {"achievements", "achievement", "achiev", "trophies", "trophy", "troph", "ach_", "ach."};
+    const char* tokens[] = {"achievements", "achievement", "achiev", "achivements", "achivement", "achiv", "trophies",
+                            "trophy", "troph", "ach_", "ach."};
     for (const char* t : tokens) {
         if (contains(l, t)) {
             token_len = std::strlen(t);

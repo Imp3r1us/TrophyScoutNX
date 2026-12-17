@@ -105,6 +105,17 @@ layer that records nothing. For Unity il2cpp games the app can make an **unlock 
    free memory after `.bss`, replays the instruction and returns. A u32 before the bits counts the calls.
 3. It writes a TrophyNX list with one `memory` rule per enum value (`u8`, `cmp "&"`, the bit's mask).
 
+**Updated Unity games: take the metadata from the game.** The RomFS copy of `global-metadata.dat` is
+the base game's when the update's RomFS can't be mounted (`2002-3001`, every game so far), but main is
+the update's: their method numbers don't line up, and a hook made from the pair would patch other
+functions. TrophyScout now checks the pair first (most property accessors must be one load or store and
+`ret` at their own slot, far more than one or two slots off) and makes no hook when it fails. To get the
+right file: start the game, press HOME, open TrophyScout from the album and press **-**: it copies
+`global-metadata.dat` from the game's memory to `work/<id>/global-metadata.mem.dat` (once per build).
+Then analyze the game again as a full app (hold R on a game): the hook is made from that copy.
+This also concerns the hooks made earlier for COCOON, Hollow Knight, Blasphemous, BALL x PIT and DAVE THE
+DIVER: they came from base-game metadata with the update's main, so they are wrong; make them again this way.
+
 The **Hook** tab shows what was found. Press **Y twice** to install (or uninstall) it on the SD card:
 `atmosphere/exefs_patches/TrophyScout_<id>/<build>.ips` and `switch/TrophyNX/games/<id>.json` (an existing
 list there is kept as `.json.bak` and put back on uninstall). Restart the game afterwards. The same files

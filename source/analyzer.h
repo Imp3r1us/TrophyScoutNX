@@ -133,6 +133,7 @@ bool writeTrophyDraft(const std::string& path,
 
 // Helpers, exposed for the tests.
 bool looksLikeAchievementId(const std::string& s);
+bool achievementWord(const std::string& lower_text);      // achiev / achiv / acheiv / troph (lower case)
 bool isAchievementEnumName(const std::string& type_name);   // TrophyId, EAchievementType, AchievementID...
 bool isSentinelMember(const std::string& member);           // None, Max, Count, Invalid...
 bool looksLikeSaveHint(const std::string& s);

@@ -56,6 +56,78 @@ std::string fmt(const char* f, unsigned long long a, unsigned long long b = 0) {
     return buf;
 }
 
+struct MemInfo {   // svc::MemoryInfo
+    u64 addr, size;
+    u32 type, attr, perm, ipc_refcount, device_refcount, padding;
+};
+Result queryMemory(u64 address, MemInfo& out) { return serviceDispatchInOut(&g_srv, 65104, address, out); }
+
+u32 le32(const u8* p) { return p[0] | (p[1] << 8) | (p[2] << 16) | (static_cast<u32>(p[3]) << 24); }
+
+// A Unity game's global-metadata.dat, as il2cpp loaded it: the copy in the RomFS can be the base game's (the
+// update's RomFS can't always be read), which doesn't match the update's main. Its header: magic, version, then
+// (offset, size) pairs up to the first offset; the file ends at the furthest pair.
+bool dumpMetadata(u32 version, const std::string& out_path, std::string& note) {
+    constexpr size_t kChunk = 0x100000;
+    std::vector<u8> buf(kChunk + 0x200);
+    u64 best_at = 0, best_size = 0;
+    size_t regions = 0;
+    for (u64 addr = 0;;) {
+        MemInfo mi = {};
+        if (R_FAILED(queryMemory(addr, mi)) || mi.size == 0) break;
+        const u64 next = mi.addr + mi.size;
+        // Readable data (not code), big enough to hold metadata.
+        if ((mi.perm & 1) && !(mi.perm & 4) && mi.type != 0 && mi.size >= 0x100000) {
+            ++regions;
+            for (u64 at = mi.addr; at < next; at += kChunk) {
+                const size_t n = static_cast<size_t>(std::min<u64>(kChunk + 0x200, next - at));
+                if (R_FAILED(readMemory(at, buf.data(), n))) break;
+                for (size_t o = 0; o + 0x200 <= n && o < kChunk; o += 8) {
+                    if (le32(&buf[o]) != 0xFAB11BAFu || le32(&buf[o + 4]) != version) continue;
+                    const u32 header = le32(&buf[o + 8]);
+                    if (header < 0x80 || header > 0x200 || header % 8) continue;
+                    u64 end = header;
+                    bool ok = true;
+                    for (u32 h = 8; h + 8 <= header && ok; h += 8) {
+                        const u32 off = le32(&buf[o + h]), size = le32(&buf[o + h + 4]);
+                        ok = (off == 0 && size == 0) || (off >= header && off + static_cast<u64>(size) <= 0x10000000);
+                        end = std::max<u64>(end, static_cast<u64>(off) + size);
+                    }
+                    if (ok && end >= 0x10000 && end > best_size) {
+                        best_at = at + o;
+                        best_size = end;
+                    }
+                }
+            }
+        }
+        if (next <= addr) break;
+        addr = next;
+    }
+    if (!best_size) {
+        note = fmt("No global-metadata.dat (v%llu) found in the game's memory (%llu regions read).", version, regions);
+        return false;
+    }
+    FILE* fp = std::fopen(out_path.c_str(), "wb");
+    if (!fp) {
+        note = "Can't write " + out_path;
+        return false;
+    }
+    bool ok = true;
+    for (u64 done = 0; done < best_size && ok; done += kChunk) {
+        const size_t n = static_cast<size_t>(std::min<u64>(kChunk, best_size - done));
+        ok = R_SUCCEEDED(readMemory(best_at + done, buf.data(), n)) && std::fwrite(buf.data(), 1, n, fp) == n;
+    }
+    std::fclose(fp);
+    if (!ok) {
+        std::remove(out_path.c_str());
+        note = "Couldn't copy global-metadata.dat from the game's memory.";
+        return false;
+    }
+    note = fmt("Took global-metadata.dat from the game's memory (%llu bytes at 0x%llX).", best_size, best_at);
+    return true;
+}
+
+
 std::string readText(const std::string& path) {
     std::string s;
     FILE* fp = std::fopen(path.c_str(), "rb");
@@ -195,6 +267,32 @@ ui::ResultTab run(std::string& title) {
     title = tid;
     L.push_back("Game     : " + tid + fmt("  (process %llu)", meta.process_id));
     L.push_back(fmt("main     : 0x%llX, build ", meta.main_nso.base) + build.substr(0, 16));
+
+    // Unity: the metadata that matches the running main, from memory (once per build).
+    const std::string work = std::string(selector::kWorkDir) + "/" + tid;
+    std::string romfs_md(8, '\0');
+    if (FILE* fp = std::fopen((work + "/global-metadata.dat").c_str(), "rb")) {
+        romfs_md.resize(std::fread(&romfs_md[0], 1, 8, fp));
+        std::fclose(fp);
+    } else {
+        romfs_md.clear();
+    }
+    const std::string mem_md = work + "/global-metadata.mem.dat", mem_txt = work + "/global-metadata.mem.txt";
+    if (romfs_md.size() == 8 && le32(reinterpret_cast<const u8*>(romfs_md.data())) == 0xFAB11BAFu &&
+        readText(mem_txt).compare(0, 32, build.substr(0, 32)) != 0) {
+        std::string note;
+        L.push_back("");
+        if (dumpMetadata(le32(reinterpret_cast<const u8*>(romfs_md.data()) + 4), mem_md, note)) {
+            if (FILE* fp = std::fopen(mem_txt.c_str(), "wb")) {
+                std::fputs(build.c_str(), fp);
+                std::fclose(fp);
+            }
+            L.push_back(note);
+            L.push_back("Analyze the game again (TrophyScout as a full app: hold R on a game) to make its hook with it.");
+        } else {
+            L.push_back(note);
+        }
+    }
 
     const std::string info_path = std::string(selector::kHooksDir) + "/" + tid + "/hook.txt";
     hook::Info info;

@@ -44,7 +44,7 @@ std::string baseName(const std::string& path) {
 
 bool achievementNamed(const std::string& lower_path) {
     const std::string b = baseName(lower_path);
-    return contains(b, "achiev") || contains(b, "troph") || contains(b, "steamstat") || contains(b, "medal");
+    return contains(b, "achiev") || contains(b, "achiv") || contains(b, "troph") || contains(b, "steamstat") || contains(b, "medal");
 }
 
 bool interestingName(const std::string& lower_path) {

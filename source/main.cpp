@@ -348,8 +348,11 @@ int main(int argc, char* argv[]) {
                 hook_confirm = false;
                 hook_tid = draft_id;
                 {
-                    const std::string metadata_path = work_dir + "/global-metadata.dat";
-                    FILE* mf = active_target.title_id ? std::fopen(metadata_path.c_str(), "rb") : nullptr;
+                    // Unity: the metadata taken from the running game's memory (the - check) matches the update's
+                    // main; the RomFS copy can be the base game's.
+                    FILE* mf = active_target.title_id ? std::fopen((work_dir + "/global-metadata.mem.dat").c_str(), "rb") : nullptr;
+                    if (mf) applog::write("hook: using global-metadata.dat taken from the game's memory");
+                    if (!mf && active_target.title_id) mf = std::fopen((work_dir + "/global-metadata.dat").c_str(), "rb");
                     const bool unreal = std::find(last_analysis.engines.begin(), last_analysis.engines.end(),
                                                   "Unreal Engine") != last_analysis.engines.end();
                     // GameMaker: hooks on the game's own events, from an events file (id | gml function).
