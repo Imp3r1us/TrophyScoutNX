@@ -165,7 +165,8 @@ which bits are set, then rename the line that matched. When there's no room afte
 file, TrophyScout looks for such a script (`gml_Script_*achievement*` with a verb: trigger, unlock, award...,
 not save / load / reset) and hooks it by name: the cave follows `args[0]` (a string RValue) to its text,
 hashes it (FNV-1a over the bytes) and sets that name's bit, like the Unity by-name hooks. Without such a
-script, it makes the recording hook below.
+script, it makes the recording hook below. **Tested in-game** (Katana ZERO 1.0.5): Prism key, Don't hang up!
+and Feline Persuasion were recorded as they were earned, with the name the game passed.
 
 **Recording (to find the events).** Guessing events from their names doesn't work well (Katana ZERO's cat
 "user events" run whenever a cat is on screen). A GameMaker game with no events file, or one whose first
