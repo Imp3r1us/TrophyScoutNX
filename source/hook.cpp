@@ -4,6 +4,8 @@
 #include "nso.h"
 
 #include <algorithm>
+#include <map>
+#include <unordered_map>
 #include <cstdint>
 #include <cerrno>
 #include <cstdio>
@@ -25,6 +27,7 @@ constexpr u32 kMaxValue = 4094;          // the range check is a 12-bit compare
 struct Image {
     std::vector<u8> mem;
     u64 text_off = 0, text_size = 0, ro_off = 0, ro_size = 0, data_off = 0, data_size = 0, end = 0, mapped = 0;
+    u64 dynsym = 0, dynsym_size = 0, dynstr = 0, dynstr_size = 0;   // in main (exported symbols, when kept)
     u8 build_id[32] = {};
     std::vector<std::pair<u64, u64>> relative;   // slot -> target (R_AARCH64_RELATIVE)
 
@@ -80,7 +83,8 @@ bool loadImage(const std::string& path, Image& img, std::string& why) {
     const u32 file_sizes[3] = {h.text_file_size, h.rodata_file_size, h.data_file_size};
     img.end = static_cast<u64>(h.data.memory_offset) + h.data.decompressed_size + h.bss_size;
     img.mapped = (img.end + 0xFFF) & ~0xFFFull;
-    img.mem.assign(static_cast<size_t>(img.mapped), 0);
+    // Up to the end of .data only: .bss is zeros (rd32 / rd64 read 0 past the end) and can be hundreds of MB.
+    img.mem.assign(static_cast<size_t>(static_cast<u64>(h.data.memory_offset) + h.data.decompressed_size), 0);
     for (int i = 0; i < 3; ++i) {
         const NsoSegmentHeader& s = *segs[i];
         if (static_cast<u64>(s.file_offset) + file_sizes[i] > file.size() ||
@@ -101,6 +105,10 @@ bool loadImage(const std::string& path, Image& img, std::string& why) {
     img.ro_size = h.rodata.decompressed_size;
     img.data_off = h.data.memory_offset;
     img.data_size = h.data.decompressed_size;
+    img.dynsym = img.ro_off + h.dynsym.offset;
+    img.dynsym_size = h.dynsym.size;
+    img.dynstr = img.ro_off + h.dynstr.offset;
+    img.dynstr_size = h.dynstr.size;
 
     // MOD0 -> dynamic -> RELA: apply R_AARCH64_RELATIVE so pointers in .data can be followed.
     const u64 mod0 = img.rd32(4);
@@ -112,7 +120,7 @@ bool loadImage(const std::string& path, Image& img, std::string& why) {
     // The linker's end of .bss: the NSO header rounds bss up to the page, the rest of that page is free.
     const u64 bss_end = mod0 + static_cast<s32>(img.rd32(mod0 + 12));
     if (bss_end > img.data_off && bss_end <= img.mapped) img.end = bss_end;
-    u64 rela = 0, relasz = 0, relaent = 24, relr = 0, relrsz = 0;
+    u64 rela = 0, relasz = 0, relaent = 24, relr = 0, relrsz = 0, symtab = 0, strtab = 0, strsz = 0;
     for (u64 o = dyn; o + 16 <= img.mem.size(); o += 16) {
         const u64 tag = img.rd64(o), val = img.rd64(o + 8);
         if (tag == 0) break;
@@ -121,6 +129,15 @@ bool loadImage(const std::string& path, Image& img, std::string& why) {
         else if (tag == 9) relaent = val;
         else if (tag == 0x24) relr = val;      // DT_RELR (newer SDKs): relative relocations, addend in place
         else if (tag == 0x23) relrsz = val;
+        else if (tag == 6) symtab = val;       // DT_SYMTAB / DT_STRTAB / DT_STRSZ: when the NSO header has no extents
+        else if (tag == 5) strtab = val;
+        else if (tag == 10) strsz = val;
+    }
+    if ((img.dynsym_size == 0 || img.dynstr_size == 0) && symtab && strtab > symtab && strtab + strsz <= img.mem.size()) {
+        img.dynsym = symtab;
+        img.dynsym_size = strtab - symtab;
+        img.dynstr = strtab;
+        img.dynstr_size = strsz;
     }
     if (relr && relrsz && relr + relrsz <= img.mem.size()) {
         u64 where = 0;
@@ -564,6 +581,21 @@ std::vector<NamedEnum> unrealAchievementEnums(const std::string& main_nso, std::
     return out;
 }
 
+// The function's first instruction, replayed in the cave: an adrp is rewritten for its new address.
+u32 moved(u32 i, u64 from, u64 to) {
+    if ((i & 0x9F000000u) != 0x90000000u) return i;
+    s64 imm = static_cast<s64>(((i >> 29) & 3) | (((i >> 5) & 0x7FFFF) << 2));
+    if (imm & (1 << 20)) imm -= 1 << 21;
+    const s64 page = static_cast<s64>(from & ~0xFFFull) + imm * 4096;
+    const s64 n = (page - static_cast<s64>(to & ~0xFFFull)) / 4096;
+    return (i & 0x9F00001Fu) | ((static_cast<u32>(n) & 3) << 29) | (((static_cast<u32>(n) >> 2) & 0x7FFFF) << 5);
+}
+
+// Can it be moved into a cave? Not PC-relative, or an adrp (rewritten), or a bare ret (an empty stub).
+bool movable(u32 i) {
+    return !pcRelative(i) || (i & 0x9F000000u) == 0x90000000u || i == 0xD65F03C0u;
+}
+
 bool pcRelative(u32 i) {
     return (i & 0x1F000000u) == 0x10000000u ||   // ADR / ADRP
            (i & 0x7C000000u) == 0x14000000u ||   // B / BL
@@ -595,7 +627,7 @@ std::vector<u32> caveCode(u64 cave, u64 counter, u64 bits, u32 a, u32 limit, u32
     c.push_back(0x1AC02000u | (12 << 16) | (13 << 5) | 13);                              // lsl  w13, w13, w12
     c.push_back(0x2A000000u | (13 << 16) | (11 << 5) | 11);                              // orr  w11, w11, w13
     c.push_back(0x39000000u | (bits_off << 10) | (9 << 5) | 11);                         // strb w11, [x9, #4]
-    c.push_back(displaced);                                                              // done: the moved instruction
+    c.push_back(moved(displaced, back - 4, cave + c.size() * 4));                          // done: the moved instruction
     const s64 rel = static_cast<s64>(back - (cave + c.size() * 4)) / 4;
     c.push_back(0x14000000u | (static_cast<u32>(rel) & 0x3FFFFFFu));                    // b    back
     return c;
@@ -679,7 +711,7 @@ std::vector<u32> stringCaveCode(u64 cave, u64 counter, u64 bits, u32 a, const st
     const s64 done = at();
     c[static_cast<size_t>(cbz_null)] = 0xB4000000u | imm19(done - cbz_null) | a;
     c[static_cast<size_t>(bhs)] = 0x54000002u | imm19(done - bhs);
-    c.push_back(displaced);                                                              // done: the moved instruction
+    c.push_back(moved(displaced, back - 4, cave + c.size() * 4));                          // done: the moved instruction
     c.push_back(0x14000000u | (static_cast<u32>((static_cast<s64>(back) - static_cast<s64>(cave + c.size() * 4)) / 4) & 0x3FFFFFFu));
     if (c.size() % 2) c.push_back(0xD503201Fu);                                          // nop: table 8-aligned
     const s64 table_at = at();
@@ -742,10 +774,13 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
             }
         }
         if (best_enum.empty()) {
-            r.why = functions.empty() && enums.empty()
-                        ? "no Unreal reflection data and no global-metadata.dat: not a Unity il2cpp or Unreal game"
-                        : "no achievement enum in the game's Unreal reflection data";
-            return r;
+            // Any engine: exported symbols, or the known ids passed as strings.
+            Result n = makeNative(main_nso, string_ids);
+            n.log.insert(n.log.begin(), functions.empty() && enums.empty()
+                                            ? "no Unreal reflection data and no global-metadata.dat: looking for any engine's unlock"
+                                            : "no achievement enum in the game's Unreal reflection data: looking for any engine's unlock");
+            n.log.insert(n.log.begin(), r.log.begin(), r.log.end());
+            return n;
         }
         // Each thunk's callee; then how often each callee is called or pointed to (ICF can merge empty functions).
         std::vector<std::pair<UeFunction, std::pair<u64, u32>>> calls;
@@ -794,7 +829,7 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
                 continue;
             }
             const u32 first = img.rd32(addr);
-            if (pcRelative(first) && first != 0xD65F03C0u) {   // a bare ret (an empty stub) can be replayed
+            if (!movable(first)) {
                 r.log.push_back("  left out " + what + ": starts with a PC-relative instruction");
                 continue;
             }
@@ -871,7 +906,7 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
             reason = "its code is shared with other methods";
             return 0;
         }
-        if (pcRelative(img.rd32(addr))) {
+        if (!movable(img.rd32(addr))) {
             reason = "starts with a PC-relative instruction";
             return 0;
         }
@@ -979,9 +1014,15 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
     // Memory: counter (u32) [+ last hash (u32)] + one bit per achievement.
     u32 nbits;
     if (by_name) {
-        nbits = static_cast<u32>(std::min<size_t>(ids.size(), kMaxValue));
         r.counter = ram_start;
         r.bits = ram_start + 8;
+        const u64 room = ram_end > r.bits ? (ram_end - r.bits) * 8 : 0;
+        if (ids.size() > room && room > 0) {
+            r.log.push_back("only " + std::to_string(room) + " of " + std::to_string(ids.size()) +
+                            " names fit in the free memory after .bss (the PC list's first)");
+            ids.resize(static_cast<size_t>(room));
+        }
+        nbits = static_cast<u32>(std::min<size_t>(ids.size(), kMaxValue));
     } else {
         s64 max_value = 0;
         for (const auto& m : best_members) max_value = std::max(max_value, m.value);
@@ -1216,7 +1257,7 @@ std::vector<u32> eventCaveCode(u64 cave, u64 counter, u64 bits, u32 bit, u32 dis
     c.push_back(0x39400000u | (byte << 10) | (9 << 5) | 11);                             // ldrb w11, [x9, #byte]
     c.push_back(0x32000000u | (immr << 16) | (11 << 5) | 11);                            // orr  w11, w11, #bit
     c.push_back(0x39000000u | (byte << 10) | (9 << 5) | 11);                             // strb w11, [x9, #byte]
-    c.push_back(displaced);                                                              // the moved instruction
+    c.push_back(moved(displaced, back - 4, cave + c.size() * 4));                          // the moved instruction
     const s64 rel = static_cast<s64>(back - (cave + c.size() * 4)) / 4;
     c.push_back(0x14000000u | (static_cast<u32>(rel) & 0x3FFFFFFu));                    // b    back
     return c;
@@ -1284,7 +1325,7 @@ Result makeEvents(const std::string& main_nso, const std::vector<EventSpec>& eve
             continue;
         }
         const u32 first = img.rd32(code);
-        if (pcRelative(first)) {
+        if (!movable(first)) {
             r.log.push_back("  " + e.id + ": " + e.function + " starts with a PC-relative instruction");
             continue;
         }
@@ -1333,7 +1374,7 @@ std::vector<u32> recordCaveCode(u64 cave, u64 slot, u32 displaced, u64 back) {
     c.push_back(0x39400000u | (lo << 10) | (9 << 5) | 10);         // ldrb w10, [x9, #:lo12:slot]
     c.push_back(0x11000000u | (1 << 10) | (10 << 5) | 10);         // add  w10, w10, #1
     c.push_back(0x39000000u | (lo << 10) | (9 << 5) | 10);         // strb w10, [x9, #:lo12:slot]
-    c.push_back(displaced);                                       // the moved instruction
+    c.push_back(moved(displaced, back - 4, cave + c.size() * 4));   // the moved instruction
     const s64 rel = static_cast<s64>(back - (cave + c.size() * 4)) / 4;
     c.push_back(0x14000000u | (static_cast<u32>(rel) & 0x3FFFFFFu));   // b back
     return c;
@@ -1361,7 +1402,7 @@ Result makeRecord(const std::string& main_nso) {
             if (std::string(kind) == "gml_Script_" && f.name.rfind("gml_Script_", 0) != 0) continue;
             if (contains(lower(f.name) + "_", "_old_")) continue;   // maybe the code regions
             const u32 first = img.rd32(f.code);
-            if (pcRelative(first)) {
+            if (!movable(first)) {
                 ++skipped;
                 continue;
             }
@@ -1470,7 +1511,7 @@ std::vector<u32> gmStringCaveCode(u64 cave, u64 counter, u64 bits, const std::ve
     c.push_back(0x39000000u | (bits_off << 10) | (9 << 5) | 14);                         // strb w14, [x9, #8]
     const s64 done = at();
     for (s64 b : to_done) c[static_cast<size_t>(b)] |= imm19(done - b);
-    c.push_back(displaced);                                                              // done: the moved instruction
+    c.push_back(moved(displaced, back - 4, cave + c.size() * 4));                          // done: the moved instruction
     c.push_back(0x14000000u | (static_cast<u32>((static_cast<s64>(back) - static_cast<s64>(cave + c.size() * 4)) / 4) & 0x3FFFFFFu));
     if (c.size() % 2) c.push_back(0xD503201Fu);                                          // nop: table 8-aligned
     const s64 table_at = at();
@@ -1512,7 +1553,7 @@ Result makeGameMaker(const std::string& main_nso, const std::vector<std::string>
             r.log.push_back("  left out " + f.name);
             continue;
         }
-        if (pcRelative(img.rd32(f.code))) {
+        if (!movable(img.rd32(f.code))) {
             r.log.push_back("  " + f.name + ": starts with a PC-relative instruction");
             continue;
         }
@@ -1562,6 +1603,413 @@ Result makeGameMaker(const std::string& main_nso, const std::vector<std::string>
     for (size_t i = 0; i < ids.size(); ++i) r.achievements.push_back(Achievement{ids[i], static_cast<s64>(i), "", "", false});
     r.log.push_back("hooked " + script->name + " by name: " + std::to_string(ids.size()) + " names; counter at main+" +
                     hexOf(r.counter) + ", last name's hash at main+" + hexOf(r.counter + 4) + ", bits at main+" + hexOf(r.bits));
+    r.ok = true;
+    return r;
+}
+
+// Any engine: a C string (or UTF-16, wide) in x<a>; FNV-1a over its bytes (units), as bytesHash (stringHash) give.
+std::vector<u32> cstrCaveCode(u64 cave, u64 counter, u64 bits, u32 a, bool wide, const std::vector<u32>& table,
+                              u32 displaced, u64 back) {
+    std::vector<u32> c;
+    const s64 page = static_cast<s64>((counter & ~0xFFFull) - (cave & ~0xFFFull)) >> 12;
+    const u32 immlo = static_cast<u32>(page) & 3, immhi = (static_cast<u32>(page) >> 2) & 0x7FFFF;
+    const u32 bits_off = static_cast<u32>(bits - counter);   // 8
+    auto at = [&]() { return static_cast<s64>(c.size()); };
+    auto imm19 = [](s64 words) { return (static_cast<u32>(words) & 0x7FFFF) << 5; };
+    std::vector<s64> to_done;
+    c.push_back(0x90000000u | (immlo << 29) | (immhi << 5) | 9);                          // adrp x9, counter
+    c.push_back(0x91000000u | (static_cast<u32>(counter & 0xFFF) << 10) | (9 << 5) | 9);  // add  x9, x9, :lo12:counter
+    c.push_back(0xB9400000u | (9 << 5) | 10);                                            // ldr  w10, [x9]
+    c.push_back(0x11000400u | (10 << 5) | 10);                                           // add  w10, w10, #1
+    c.push_back(0xB9000000u | (9 << 5) | 10);                                            // str  w10, [x9]
+    c.push_back(0xAA0003E0u | (a << 16) | 11);                                           // mov  x11, xA
+    to_done.push_back(at());
+    c.push_back(0xB4000000u | 11);                                                       // cbz  x11, done
+    c.push_back(0x52800000u | (0x9DC5 << 5) | 12);                                      // mov  w12, #0x9dc5
+    c.push_back(0x72A00000u | (0x811C << 5) | 12);                                      // movk w12, #0x811c, lsl #16
+    c.push_back(0x52800000u | (0x0193 << 5) | 13);                                      // mov  w13, #0x193
+    c.push_back(0x72A00000u | (0x0100 << 5) | 13);                                      // movk w13, #0x100, lsl #16
+    const s64 loop = at();
+    c.push_back(wide ? 0x78400400u | (2 << 12) | (11 << 5) | 14                         // loop: ldrh w14, [x11], #2
+                     : 0x38400400u | (1 << 12) | (11 << 5) | 14);                        //    or ldrb w14, [x11], #1
+    const s64 cbz_end = at();
+    c.push_back(0);                                                                      // cbz  w14, hashed
+    c.push_back(0x4A000000u | (14 << 16) | (12 << 5) | 12);                              // eor  w12, w12, w14
+    c.push_back(0x1B000000u | (13 << 16) | (31 << 10) | (12 << 5) | 12);                 // mul  w12, w12, w13
+    c.push_back(0x14000000u | (static_cast<u32>(loop - at()) & 0x3FFFFFFu));             // b    loop
+    const s64 hashed = at();
+    c[static_cast<size_t>(cbz_end)] = 0x34000000u | imm19(hashed - cbz_end) | 14;
+    c.push_back(0xB9000000u | (1 << 10) | (9 << 5) | 12);                                // str  w12, [x9, #4]
+    const s64 adr = at();
+    c.push_back(0);                                                                      // adr  x11, table
+    c.push_back(0x52800000u | 10);                                                       // mov  w10, #0
+    const s64 find = at();
+    c.push_back(0x71000000u | (static_cast<u32>(table.size()) << 10) | (10 << 5) | 31);  // find: cmp w10, #N
+    to_done.push_back(at());
+    c.push_back(0x54000002u);                                                            // b.hs done
+    c.push_back(0xB8605800u | (10 << 16) | (11 << 5) | 14);                              // ldr  w14, [x11, w10, uxtw #2]
+    c.push_back(0x6B000000u | (12 << 16) | (14 << 5) | 31);                              // cmp  w14, w12
+    c.push_back(0x54000000u | imm19(3));                                                 // b.eq found
+    c.push_back(0x11000400u | (10 << 5) | 10);                                           // add  w10, w10, #1
+    c.push_back(0x14000000u | (static_cast<u32>(find - at()) & 0x3FFFFFFu));             // b    find
+    c.push_back(0x53037C00u | (10 << 5) | 13);                                           // found: lsr w13, w10, #3
+    c.push_back(0x8B000000u | (13 << 16) | (9 << 5) | 9);                                // add  x9, x9, x13
+    c.push_back(0x39400000u | (bits_off << 10) | (9 << 5) | 14);                         // ldrb w14, [x9, #8]
+    c.push_back(0x12000800u | (10 << 5) | 15);                                           // and  w15, w10, #7
+    c.push_back(0x52800000u | (1 << 5) | 13);                                            // mov  w13, #1
+    c.push_back(0x1AC02000u | (15 << 16) | (13 << 5) | 13);                              // lsl  w13, w13, w15
+    c.push_back(0x2A000000u | (13 << 16) | (14 << 5) | 14);                              // orr  w14, w14, w13
+    c.push_back(0x39000000u | (bits_off << 10) | (9 << 5) | 14);                         // strb w14, [x9, #8]
+    const s64 done = at();
+    for (s64 b : to_done) c[static_cast<size_t>(b)] |= imm19(done - b);
+    c.push_back(moved(displaced, back - 4, cave + c.size() * 4));                          // done: the moved instruction
+    c.push_back(0x14000000u | (static_cast<u32>((static_cast<s64>(back) - static_cast<s64>(cave + c.size() * 4)) / 4) & 0x3FFFFFFu));
+    if (c.size() % 2) c.push_back(0xD503201Fu);                                          // nop: table 8-aligned
+    const s64 off = (at() - adr) * 4;
+    c[static_cast<size_t>(adr)] = 0x10000000u | ((static_cast<u32>(off) & 3) << 29) | (((static_cast<u32>(off) >> 2) & 0x7FFFF) << 5) | 11;
+    for (u32 h : table) c.push_back(h);
+    return c;
+}
+
+// The first parameter of an Itanium-mangled function: _ZN[K]<len><id>...E<param> or _Z<len><id><param>.
+bool demangleFirst(const std::string& m, NativeName& out) {
+    out = NativeName();
+    if (m.compare(0, 2, "_Z") != 0) return false;
+    size_t p = 2;
+    std::vector<std::string> parts;
+    auto ident = [&]() {
+        size_t n = 0;
+        while (p < m.size() && m[p] >= '0' && m[p] <= '9') n = n * 10 + static_cast<size_t>(m[p++] - '0');
+        if (n == 0 || p + n > m.size()) return false;
+        parts.push_back(m.substr(p, n));
+        p += n;
+        return true;
+    };
+    if (p < m.size() && m[p] == 'N') {
+        out.nested = true;
+        ++p;
+        while (p < m.size() && (m[p] == 'K' || m[p] == 'V' || m[p] == 'r' || m[p] == 'R' || m[p] == 'O')) ++p;
+        while (p < m.size() && m[p] != 'E') {
+            if (!ident()) return false;   // templates, substitutions, constructors: not handled
+        }
+        if (p >= m.size()) return false;
+        ++p;
+    } else if (!ident()) {
+        return false;
+    }
+    if (parts.empty()) return false;
+    out.name = parts.back();
+    for (size_t i = 0; i + 1 < parts.size(); ++i) out.scope += (i ? "::" : "") + parts[i];
+    const std::string rest = m.substr(p);
+    if (rest.empty() || rest[0] == 'v') out.kind = 0;
+    else if (std::string("cahstijlmxy").find(rest[0]) != std::string::npos) out.kind = 'i';
+    else if (rest[0] == 'N' || (rest[0] >= '1' && rest[0] <= '9')) out.kind = 'e';   // a named type by value: an enum
+    else if (rest.compare(0, 3, "PKc") == 0 || rest.compare(0, 2, "Pc") == 0) out.kind = 's';
+    else if (rest.compare(0, 4, "PKDs") == 0 || rest.compare(0, 3, "PDs") == 0) out.kind = 'w';
+    return true;
+}
+
+namespace {
+
+struct Xrefs {
+    std::vector<std::pair<u64, u64>> calls;   // (target, site) of every bl / b, sorted
+    std::vector<u64> pointers;                // relocated pointers' targets, sorted
+    explicit Xrefs(const Image& img) {
+        for (u64 a = img.text_off; a + 4 <= img.text_off + img.text_size; a += 4) {
+            const u32 w = img.rd32(a);
+            if ((w & 0x7C000000u) == 0x14000000u) calls.emplace_back(a + static_cast<u64>(branchOffset(w)), a);
+        }
+        std::sort(calls.begin(), calls.end());
+        for (const auto& x : img.relative) pointers.push_back(x.second);
+        std::sort(pointers.begin(), pointers.end());
+    }
+    std::vector<u64> sites(u64 f) const {
+        std::vector<u64> out;
+        for (auto it = std::lower_bound(calls.begin(), calls.end(), std::pair<u64, u64>(f, 0)); it != calls.end() && it->first == f; ++it)
+            out.push_back(it->second);
+        return out;
+    }
+    size_t pointed(u64 f) const {
+        return static_cast<size_t>(std::upper_bound(pointers.begin(), pointers.end(), f) - std::lower_bound(pointers.begin(), pointers.end(), f));
+    }
+};
+
+// Which of w0..w3 the callers set just before calling (mov wN, #imm, or adrp + add for a string): the parameter's
+// register, and the largest constant passed.
+u32 voteRegister(const Image& img, const std::vector<u64>& sites, bool string, u32 fallback, s64& max_value) {
+    size_t votes[4] = {};
+    max_value = -1;
+    for (u64 s : sites) {
+        for (u64 a = s >= 24 ? s - 24 : 0; a < s; a += 4) {
+            const u32 w = img.rd32(a);
+            const u32 d = w & 31;
+            if (d > 3) continue;
+            if (!string && ((w & 0x7F800000u) == 0x52800000u)) {   // movz wN / xN, #imm
+                ++votes[d];
+                max_value = std::max<s64>(max_value, (w >> 5) & 0xFFFF);
+            } else if (string && (w & 0xFF800000u) == 0x91000000u && (img.rd32(a - 4) & 0x9F00001Fu) == (0x90000000u | ((w >> 5) & 31))) {
+                ++votes[d];   // adrp xK + add xN, xK, #lo12
+            }
+        }
+    }
+    u32 best = fallback;
+    for (u32 k = 0; k < 4; ++k) {
+        if (votes[k] > votes[best]) best = k;
+    }
+    return best;
+}
+
+std::string idOf(const std::string& s) {   // a printable identifier, as achievement ids are
+    if (s.size() < 3 || s.size() > 128) return std::string();
+    for (char ch : s) {
+        if (ch <= ' ' || ch > '~') return std::string();
+    }
+    return s;
+}
+
+} // namespace
+
+// Any engine (C++ with its symbols, or ids passed as strings): see hook.h.
+Result makeNative(const std::string& main_nso, const std::vector<std::string>& string_ids) {
+    Result r;
+    Image img;
+    if (!loadImage(main_nso, img, r.why)) return r;
+    buildId(img, r);
+    const Xrefs xr(img);
+    const u64 text_end = img.text_off + img.text_size;
+    std::vector<std::string> ids;
+    for (const auto& s : string_ids) {
+        if (!s.empty() && s.size() < 256 && std::find(ids.begin(), ids.end(), s) == ids.end()) ids.push_back(s);
+    }
+
+    struct Pick {
+        Target t;
+        char kind = 0;     // 'i' a number, 's' a C string, 'w' a UTF-16 string
+        int rank = 0;
+        s64 max_value = -1;
+    };
+    std::vector<Pick> picks;
+    auto usable = [&](u64 addr, const std::string& what) {
+        const u32 first = img.rd32(addr);
+        if (!movable(first)) {
+            r.log.push_back("  left out " + what + ": starts with a PC-relative instruction");
+            return false;
+        }
+        if (xr.sites(addr).empty() && xr.pointed(addr) == 0) {
+            r.log.push_back("  left out " + what + ": nothing calls it on Switch");
+            return false;
+        }
+        return true;
+    };
+
+    // 1. Exported symbols: Achievements::Unlock(int), UnlockTrophy(const char*)...
+    size_t nsyms = 0;
+    for (u64 o = img.dynsym; img.dynsym_size && o + 24 <= img.dynsym + img.dynsym_size; o += 24) {
+        const u32 name = img.rd32(o);
+        const u8 info = img.mem.size() > o + 4 ? img.mem[o + 4] : 0;
+        const u64 value = img.rd64(o + 8);
+        if ((info & 0xF) != 2 || value <= img.text_off || value >= text_end || name >= img.dynstr_size) continue;   // STT_FUNC
+        ++nsyms;
+        const std::string mangled = cstrAt(img, img.dynstr + name, 512);
+        NativeName n;
+        if (!demangleFirst(mangled, n) || !n.kind) continue;
+        const std::string full = n.scope.empty() ? n.name : n.scope + "::" + n.name;
+        if (!contains(lower(full), "achiev") && !contains(lower(full), "troph")) continue;
+        std::string reason;
+        if (!unlockingName(n.name, n.scope, reason)) {
+            r.log.push_back("  left out " + full + ": " + reason);
+            continue;
+        }
+        // SetTrophy(int) on a results screen is a cup, not an achievement: numbers need a real unlock verb, and
+        // screens / menus are UI.
+        const std::string ln = lower(n.name), ls = lower(n.scope);
+        if (ln.rfind("set", 0) == 0 && n.kind != 's' && n.kind != 'w') {
+            r.log.push_back("  left out " + full + ": a setter");
+            continue;
+        }
+        if (contains(ls, "screen") || contains(ls, "menu") || contains(ls, "hud") || contains(ls, "result") ||
+            contains(ls, "widget") || contains(ls, "popup")) {
+            r.log.push_back("  left out " + full + ": UI");
+            continue;
+        }
+        if (!usable(value, full)) continue;
+        if (std::any_of(picks.begin(), picks.end(), [&](const Pick& p) { return p.t.address == value; })) continue;
+        Pick p;
+        p.kind = n.kind == 'e' ? 'i' : n.kind;
+        p.t.address = value;
+        p.t.first_instruction = img.rd32(value);
+        p.t.arg_register = voteRegister(img, xr.sites(value), p.kind != 'i', n.nested ? 1 : 0, p.max_value);
+        p.t.method = full + (p.kind == 'i' ? "(number)" : "(name)");
+        const std::string l = lower(n.name);
+        p.rank = (contains(l, "unlock") || contains(l, "award") || contains(l, "grant") || contains(l, "trigger") ? 2 : 1) +
+                 static_cast<int>(xr.sites(value).size() > 0);
+        r.log.push_back("candidate " + p.t.method + " at main+" + hexOf(value) + " (symbol, x" + std::to_string(p.t.arg_register) +
+                        ", " + std::to_string(xr.sites(value).size()) + " call(s))");
+        picks.push_back(p);
+    }
+    if (nsyms) r.log.push_back(std::to_string(nsyms) + " exported functions");
+
+    // 2. The known ids as strings in main, and the one function they are passed to (adrp + add, or a pointer
+    // loaded from .data, then a call within a few instructions with that register untouched).
+    if (picks.empty() && !ids.empty()) {
+        std::unordered_map<std::string, size_t> want;
+        for (size_t i = 0; i < ids.size(); ++i) want.emplace(ids[i], i);
+        std::unordered_map<u64, std::pair<size_t, bool>> str;   // address -> (id, wide)
+        const u64 ro_end = img.data_off + img.data_size;
+        for (u64 a = img.ro_off; a < ro_end; ++a) {
+            if (a > img.ro_off && img.mem[a - 1] != 0) continue;
+            size_t n = 0;
+            while (a + n < ro_end && n < 130 && img.mem[a + n]) ++n;
+            if (n >= 3 && n <= 128) {
+                auto it = want.find(idOf(std::string(reinterpret_cast<const char*>(&img.mem[a]), n)));
+                if (it != want.end()) str.emplace(a, std::make_pair(it->second, false));
+            }
+            if ((a & 1) == 0 && a + 4 < ro_end && img.mem[a + 1] == 0 && img.mem[a] > ' ') {   // UTF-16, ASCII
+                std::string w;
+                for (u64 b = a; b + 1 < ro_end && w.size() < 130 && img.mem[b + 1] == 0 && img.mem[b]; b += 2) w += static_cast<char>(img.mem[b]);
+                auto it = want.find(idOf(w));
+                if (it != want.end()) str.emplace(a, std::make_pair(it->second, true));
+            }
+        }
+        std::unordered_map<u64, u64> slot_of;   // .data slot -> string address
+        for (const auto& x : img.relative) {
+            if (str.count(x.second)) slot_of.emplace(x.first, x.second);
+        }
+        r.log.push_back(std::to_string(str.size()) + " of " + std::to_string(ids.size()) + " known ids are strings in main");
+        struct Use {
+            std::vector<size_t> ids;
+            bool wide = false;
+        };
+        std::map<std::pair<u64, u32>, Use> uses;   // (callee, register)
+        for (u64 a = img.text_off; !str.empty() && a + 4 <= text_end; a += 4) {
+            const u32 w = img.rd32(a);
+            if ((w & 0x9F000000u) != 0x90000000u) continue;   // adrp
+            const u32 rd = w & 31;
+            s64 imm = static_cast<s64>(((w >> 29) & 3) | (((w >> 5) & 0x7FFFF) << 2));
+            if (imm & (1 << 20)) imm -= 1 << 21;
+            const u64 page = (a & ~0xFFFull) + static_cast<u64>(imm << 12);
+            for (u64 b = a + 4; b < a + 24 && b + 4 <= text_end; b += 4) {
+                const u32 x = img.rd32(b);
+                if (((x >> 5) & 31) != rd) continue;
+                u64 target = 0;
+                if ((x & 0xFF800000u) == 0x91000000u) target = page + ((x >> 10) & 0xFFF);                    // add
+                else if ((x & 0xFFC00000u) == 0xF9400000u) target = slot_of.count(page + ((x >> 10) & 0xFFF) * 8)   // ldr
+                                                                         ? slot_of[page + ((x >> 10) & 0xFFF) * 8] : 0;
+                else break;
+                auto s = str.find(target);
+                if (s == str.end()) break;
+                u32 reg = x & 31;
+                for (u64 c = b + 4; c < b + 48 && c + 4 <= text_end; c += 4) {
+                    const u32 y = img.rd32(c);
+                    if ((y & 0xFC000000u) == 0x94000000u) {   // bl
+                        if (reg <= 7) {
+                            Use& u = uses[{c + static_cast<u64>(branchOffset(y)), reg}];
+                            u.ids.push_back(s->second.first);
+                            u.wide = s->second.second;
+                        }
+                        break;
+                    }
+                    if ((y & 0xFFE0FFE0u) == 0xAA0003E0u && ((y >> 16) & 31) == reg) {   // mov xD, xREG
+                        reg = y & 31;
+                        continue;
+                    }
+                    const bool store = (y & 0x3A000000u) == 0x38000000u && ((y >> 22) & 1) == 0;
+                    if ((y & 31) == reg && !store) break;   // overwritten
+                    if ((y & 0x7C000000u) == 0x14000000u || (y & 0xFE1F0000u) == 0xD61F0000u) break;   // b, br, ret
+                }
+                break;
+            }
+        }
+        for (const auto& u : uses) {
+            std::vector<size_t> distinct = u.second.ids;
+            std::sort(distinct.begin(), distinct.end());
+            distinct.erase(std::unique(distinct.begin(), distinct.end()), distinct.end());
+            const u64 f = u.first.first;
+            const size_t all = xr.sites(f).size();
+            const std::string what = "the function at main+" + hexOf(f) + " (" + std::to_string(distinct.size()) + " ids in x" +
+                                     std::to_string(u.first.second) + ", " + std::to_string(all) + " calls)";
+            if (distinct.size() < std::min<size_t>(2, str.size())) continue;
+            if (all > u.second.ids.size() * 3 + 2) {
+                r.log.push_back("  left out " + what + ": called with much else (a string helper)");
+                continue;
+            }
+            if (!usable(f, what)) continue;
+            Pick p;
+            p.kind = u.second.wide ? 'w' : 's';
+            p.t.address = f;
+            p.t.arg_register = u.first.second;
+            p.t.first_instruction = img.rd32(f);
+            p.t.method = "sub_" + hexOf(f).substr(2) + "(id string)";
+            p.rank = static_cast<int>(distinct.size());
+            r.log.push_back("candidate " + what);
+            picks.push_back(p);
+        }
+    }
+    if (picks.empty()) {
+        r.why = "no function that unlocks by number or by name was found (no exported symbol, no id passed as a string)";
+        return r;
+    }
+    std::stable_sort(picks.begin(), picks.end(), [](const Pick& a, const Pick& b) { return a.rank > b.rank; });
+    const char kind = picks[0].kind;
+    picks.erase(std::remove_if(picks.begin(), picks.end(), [&](const Pick& p) { return p.kind != kind; }),
+                picks.end());
+    if (picks.size() > kMaxHooks) picks.resize(kMaxHooks);
+    const bool by_name = kind != 'i';
+    if (by_name && ids.empty()) {
+        r.why = picks[0].t.method + " unlocks by name, but no names are known: add its PC list (tools/fetch_steam.py)";
+        return r;
+    }
+
+    const u64 ram_start = (img.end + 15) & ~15ull;
+    r.counter = ram_start;
+    r.bits = ram_start + (by_name ? 8 : 4);
+    const u64 room = img.mapped > r.bits ? (img.mapped - r.bits) * 8 : 0;
+    u32 nbits = 0;
+    if (by_name) {
+        if (ids.size() > room) {
+            r.log.push_back("only " + std::to_string(room) + " of " + std::to_string(ids.size()) + " names fit in the free memory after .bss");
+            ids.resize(static_cast<size_t>(room));
+        }
+        nbits = static_cast<u32>(ids.size());
+    } else {
+        s64 top = static_cast<s64>(string_ids.size()) - 1;   // a PC list's size, the constants callers pass
+        for (const auto& p : picks) top = std::max(top, p.max_value);
+        nbits = static_cast<u32>(std::min<s64>(std::max<s64>(top + 1, 64), 1024));
+        nbits = static_cast<u32>(std::min<u64>(nbits, room));
+    }
+    if (nbits == 0) {
+        r.why = "no free memory after .bss for the bit array";
+        return r;
+    }
+    std::vector<u32> table;
+    for (const auto& s : ids) table.push_back(picks[0].kind == 'w' ? stringHash(s) : bytesHash(s));
+    std::vector<Target> targets;
+    for (const auto& p : picks) targets.push_back(p.t);
+    const std::vector<Region> regions = codeRegions(img, std::vector<GmFunc>(), targets.size() * (64 * 4 + table.size() * 4), r.log);
+    size_t fit = 0;
+    placeHooks(r, targets, regions, [&](size_t i, u64 cave) {
+        const Target& t = targets[i];
+        return by_name ? cstrCaveCode(cave, r.counter, r.bits, t.arg_register, picks[i].kind == 'w', table, t.first_instruction, t.address + 4)
+                       : caveCode(cave, r.counter, r.bits, t.arg_register, nbits, t.first_instruction, t.address + 4);
+    }, fit);
+    if (!fit) {
+        r.why = "no free space after .text for the hook code";
+        return r;
+    }
+    r.by_name = by_name;
+    if (by_name) {
+        r.enum_name = picks[0].kind == 'w' ? "names (UTF-16 string)" : "names (C string)";
+        for (size_t i = 0; i < ids.size(); ++i) r.achievements.push_back(Achievement{ids[i], static_cast<s64>(i), "", "", false});
+    } else {
+        r.enum_name = "numbers";
+        for (u32 v = 0; v < nbits; ++v) {
+            char b[24];
+            std::snprintf(b, sizeof(b), "ACHIEVEMENT_%u", v);
+            r.achievements.push_back(Achievement{b, static_cast<s64>(v), "", "", false});
+        }
+    }
+    r.log.push_back("hooked " + std::to_string(fit) + " function(s), " + std::to_string(r.achievements.size()) + " achievements; counter at main+" +
+                    hexOf(r.counter) + ", bits at main+" + hexOf(r.bits));
     r.ok = true;
     return r;
 }

@@ -384,13 +384,24 @@ int main(int argc, char* argv[]) {
                     if (!active_target.title_id) {
                         if (mf) std::fclose(mf);
                         hook_why = "not an installed game";
-                    } else if (record || !events.empty()) {   // only main is needed: fine in applet mode too
+                    } else if (record || !events.empty() || (!mf && !unreal)) {   // only main: fine in applet mode too
+                        const bool native = !record && events.empty();   // not Unity, Unreal or GameMaker
                         if (mf) std::fclose(mf);
                         ui::renderStageProgress(active_target.display_name, 6, 7,
-                                                record ? "Making a recording hook" : "Hooking the events file's events",
+                                                native ? "Looking for an unlock hook"
+                                                       : record ? "Making a recording hook" : "Hooking the events file's events",
                                                 "GameMaker scripts and events, free space in main", 0.5,
                                                 keywords.size(), applet_mode);
-                        if (record) {
+                        if (native) {
+                            // Any engine: exported symbols that unlock, or the PC list's ids passed as strings.
+                            std::vector<std::string> ids;
+                            for (const auto& x : last_analysis.reference) {
+                                if (!x.id.empty()) ids.push_back(x.id);
+                            }
+                            for (const auto& x : last_analysis.achievement_ids) ids.push_back(x.text);
+                            last_hook = hook::makeNative(work_nso, ids);
+                            if (!events_why.empty()) last_hook.log.push_back("events file: " + events_why);
+                        } else if (record) {
                             // The game's own achievement script by name (PC list ids, then ids found in the game),
                             // else the recording hook. A file that says "record" always records.
                             std::vector<std::string> ids;
@@ -434,9 +445,6 @@ int main(int argc, char* argv[]) {
                         } else {
                             applog::write("hook: none: %s", last_hook.why.c_str());
                         }
-                    } else if (!mf && !unreal) {
-                        hook_why = "not a Unity il2cpp game (no global-metadata.dat) or an Unreal game" +
-                                   std::string(events_why.empty() ? "" : "; events file: " + events_why);
                     } else if (applet_mode) {
                         if (mf) std::fclose(mf);
                         hook_why = "needs the memory of a full app: start the homebrew from a game (hold R)";

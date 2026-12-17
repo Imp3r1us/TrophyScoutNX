@@ -31,7 +31,7 @@ int main(int argc, char** argv) {
             std::printf("events file: %s\n", why.c_str());
             return 1;
         }
-    } else if (a2 != "-" && a2 != "record" && a2 != "gamemaker") {
+    } else if (a2 != "-" && a2 != "record" && a2 != "gamemaker" && a2 != "native") {
         FILE* fp = std::fopen(argv[2], "rb");
         if (!fp) return 1;
         u8 buf[65536];
@@ -52,6 +52,7 @@ int main(int argc, char** argv) {
     }
     hook::Result r = a2 == "record"   ? hook::makeRecord(argv[1])
                      : a2 == "gamemaker" ? hook::makeGameMaker(argv[1], ids)
+                     : a2 == "native"    ? hook::makeNative(argv[1], ids)
                      : events.empty() ? hook::make(argv[1], m, ids)
                                       : hook::makeEvents(argv[1], events);
     if (r.ok && !events.empty()) {   // events files use the list's own ids

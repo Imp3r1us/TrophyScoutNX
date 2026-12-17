@@ -9,3 +9,6 @@ g++ -std=gnu++17 -fno-exceptions -fno-rtti -Wall -Wextra -O1 -Isource \
     source/nso.cpp source/scanner.cpp source/analyzer.cpp source/keys.cpp source/nca.cpp \
     source/romfs.cpp source/engines.cpp source/il2cpp.cpp source/hook.cpp source/reflist.cpp -o "$out/host_test"
 "$out/host_test" "$out"
+
+# Native (any engine) hook finder, end to end on a tiny libnx program.
+sh tests/native_test.sh

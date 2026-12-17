@@ -108,6 +108,27 @@ int runHookTests() {
         HCHECK(c14[6] == 0x321A016B);   // orr  w11, w11, #0x40
         HCHECK(c14[7] == 0x3900152B);   // strb w11, [x9, #5]
     }
+    // Native names: the first parameter of a mangled function.
+    {
+        hook::NativeName n;
+        HCHECK(hook::demangleFirst("_ZN12Achievements16AwardAchievementEm", n) && n.nested && n.scope == "Achievements" &&
+               n.name == "AwardAchievement" && n.kind == 'i');
+        HCHECK(hook::demangleFirst("_Z17UnlockAchievementPKc", n) && !n.nested && n.name == "UnlockAchievement" && n.kind == 's');
+        HCHECK(hook::demangleFirst("_ZNK4Game3Ach6UnlockENS_6AchIdE", n) && n.scope == "Game::Ach" && n.kind == 'e');
+        HCHECK(hook::demangleFirst("_ZN3Foo6UnlockEPKDs", n) && n.kind == 'w');
+        HCHECK(hook::demangleFirst("_ZN3Foo6UnlockEv", n) && n.kind == 0);
+        HCHECK(!hook::demangleFirst("_ZN3FooC2Ev", n));   // constructors: not handled
+        HCHECK(!hook::demangleFirst("main", n));
+    }
+    // A moved adrp keeps its page (fake game: adrp x2 at 0x280 -> page 0x5C000, moved to 0x37608).
+    {
+        const u32 w = hook::moved(0x900002E2u, 0x280, 0x37608);
+        HCHECK((w & 0x9F00001Fu) == 0x90000002u);
+        const u32 imm = ((w >> 29) & 3) | (((w >> 5) & 0x7FFFF) << 2);
+        HCHECK(0x37000 + static_cast<u64>(imm) * 4096 == 0x5C000);
+        HCHECK(hook::moved(0xD10103FFu, 0x280, 0x37608) == 0xD10103FFu);   // not PC-relative: unchanged
+        HCHECK(hook::movable(0x900002E2u) && hook::movable(0xD65F03C0u) && !hook::movable(0x94000010u));
+    }
     // GameMaker by-name cave (Katana ZERO 1.0.5, trigger_steam_achievement, checked with objdump).
     {
         const std::vector<u32> table = {hook::bytesHash("ACH_BEAT_DRAGON"), hook::bytesHash("ACH_BEAT_GAME")};

@@ -91,7 +91,7 @@ match its 18 Switch values (the 18th, `Moon_Bullet3`, isn't on Steam).
 
 Fetched lists are for your own use: `lists/` is in `.gitignore`.
 
-## Unlock hooks (Unity il2cpp, Unreal Engine and GameMaker games)
+## Unlock hooks (Unity il2cpp, Unreal Engine, GameMaker and other engines)
 
 Some games keep no trace of their achievements in the save: on Switch the unlock goes to a platform
 layer that records nothing. For Unity il2cpp games the app can make an **unlock hook** by itself:
@@ -193,9 +193,23 @@ game's save (its own list for Hollow Knight, Blasphemous and BALL x PIT does), k
 progress, while a hook only sees unlocks made after it's installed. Hooks are for games whose save TrophyNX
 can't read, like COCOON.
 
+**Any other engine.** When none of the above applies (or an Unreal game has no achievement enum), TrophyScout
+looks for an unlock function that doesn't depend on the engine:
+
+1. **Exported C++ symbols** (many ports keep them): a function whose name says achievement or trophy and
+   unlocks (`Achievements::Unlock(int)`, `UnlockTrophy(const char*)`), with a number, an enum or a string as
+   its first parameter. The register is the one the callers fill just before the call. Setters
+   (`SetTrophy(int)` on a race results screen) and UI classes are left out.
+2. **The PC list's ids as strings in main** (C or UTF-16): the one function they are all passed to. A string
+   helper called with much else (Katana ZERO's string constructor, Slay the Spire's Java strings) is left out.
+
+Functions that nothing calls on Switch are left out: a dead hook never fires. Numbers set that bit
+(`ACHIEVEMENT_<n>` in the list: earn one in-game and check which bit), names set that name's bit.
+`tests/native_test.sh` builds a tiny libnx program with both kinds and checks they are found.
+
 Limits: only unlocks after the patch is installed are seen; a game update changes the build, so make the
-hook again; methods that start with a
-PC-relative instruction are skipped. The enum names are only a draft: rename them in the list.
+hook again; functions that start with a PC-relative instruction are skipped (except `adrp`, which the cave
+rewrites, and a bare `ret`). The enum names are only a draft: rename them in the list.
 
 On a PC: `sh tests/hook_games.sh` makes the hooks for every `switch-output/work/<id>/` that has a
 `main_copy.nso` (Unity games also need `global-metadata.dat` there).

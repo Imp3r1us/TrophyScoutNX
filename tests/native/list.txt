@@ -1,0 +1,4 @@
+# TrophyScout reference list: id | name | description | hidden
+ACH_FIRST_STEP | First step | |
+ACH_BOSS_DOWN | Boss down | |
+ACH_ALL_DONE | All done | |

@@ -115,6 +115,20 @@ Result makeRecord(const std::string& main_nso);
 Result makeGameMaker(const std::string& main_nso, const std::vector<std::string>& string_ids);
 u32 bytesHash(const std::string& s);   // FNV-1a over the bytes (GameMaker strings)
 
+// Any engine, when the others found nothing: (1) exported C++ symbols that unlock (Achievements::Unlock(int),
+// UnlockTrophy(const char*)), with the register the callers fill; (2) else the known ids (PC list) as C or
+// UTF-16 strings in main and the one function they are passed to. A number sets that bit, a name its own bit.
+// Functions nothing calls on Switch are left out.
+Result makeNative(const std::string& main_nso, const std::vector<std::string>& string_ids);
+struct NativeName {
+    std::string scope, name;
+    bool nested = false;
+    char kind = 0;   // first parameter: 'i' integer, 'e' enum, 's' const char*, 'w' const char16_t*, 0 none / other
+};
+bool demangleFirst(const std::string& mangled, NativeName& out);
+std::vector<u32> cstrCaveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, bool wide, const std::vector<u32>& table,
+                              u32 displaced, u64 back);
+
 // Exposed for the tests.
 std::vector<u32> gmStringCaveCode(u64 cave, u64 counter, u64 bits, const std::vector<u32>& table, u32 displaced, u64 back);
 std::vector<u32> recordCaveCode(u64 cave, u64 slot, u32 displaced, u64 back);
@@ -124,5 +138,7 @@ std::vector<u32> stringCaveCode(u64 cave, u64 counter, u64 bits, u32 arg_registe
                                 u32 displaced, u64 back);
 u32 stringHash(const std::string& utf8);
 bool pcRelative(u32 instruction);
+bool movable(u32 instruction);                 // can start a hooked function (adrp is rewritten, ret replayed)
+u32 moved(u32 instruction, u64 from, u64 to);  // that instruction rewritten for its new address
 
 } // namespace hook
