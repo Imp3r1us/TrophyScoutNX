@@ -91,7 +91,7 @@ match its 18 Switch values (the 18th, `Moon_Bullet3`, isn't on Steam).
 
 Fetched lists are for your own use: `lists/` is in `.gitignore`.
 
-## Unlock hooks (Unity il2cpp and Unreal Engine games)
+## Unlock hooks (Unity il2cpp, Unreal Engine and GameMaker games)
 
 Some games keep no trace of their achievements in the save: on Switch the unlock goes to a platform
 layer that records nothing. For Unity il2cpp games the app can make an **unlock hook** by itself:
@@ -141,6 +141,24 @@ through `CountupAchievementValue` may not pass there: check the call counter aft
 Not hookable automatically (checked): native games (their unlock code is game-specific: War in the North
 builds an id table at startup, 01001DC025BC4000's `Achievements` class is never called), OCTOPATH II (its
 achievements are labels, no id enum), It Takes Two (AngelScript), DAVE THE DIVER (an event counter enum).
+
+**GameMaker games (YYC)** need a hand-made **events file**. Their scripts and object events are compiled
+into main, but main keeps GameMaker's table of their names (`gml_Object_obj_cat_Other_24`,
+`gml_Script_dialogue_mansion_fall`) with each one's code. Ports often drop the achievement calls themselves
+(Katana ZERO: none of its 22 Steam ids is left, and `steam_set_achievement` is an empty stub that nothing
+calls), but the events that earned them are still there. Put `switch/TrophyScout/events/<id>.txt` on the SD
+card, one line per hook, and analyze the game again:
+
+    # id | GML function | note
+    ACH_COFFIN_HEAD | gml_Object_obj_coffinhead_Destroy_0 | Coffin Head destroyed
+    probe_ACH_CAT | gml_Object_obj_cat_Other_24 | petting?
+
+Line `n` sets bit `n` each time its function runs. The ids are the PC list's (for the names). Lines whose id
+starts with `probe_` are only for finding the right event: they show up in the **-** check but not in
+TrophyNX's list (with only probes, installing leaves TrophyNX's own list alone). Play the moment, check
+which bits are set, then rename the line that matched. When there's no room after `.text` (Katana ZERO has
+32 bytes), the hook code goes into an outdated script that nothing calls (a name with the word `old`, like
+`draw_sprite_recolored_old`, not a dialogue), whose entry becomes a bare `ret`.
 
 **Checking that it works, on the console.** Start the game, press HOME, open TrophyScout from the album
 and press **-** on the game list. Through Atmosphère's cheat service (`dmnt:cht`) it reads the running

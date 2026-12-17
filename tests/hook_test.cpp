@@ -93,6 +93,31 @@ int runHookTests() {
     HCHECK(list.find("\"name\": \"Loophole Maneuvers\", \"desc\": \"Released a Moon Ancestor\", \"points\": 10, \"hidden\": true,") != std::string::npos);
     HCHECK(list.find("\"name\": \"Game Completed\"") != std::string::npos);
 
+    // probe_ lines of an events file stay out of TrophyNX's list.
+    r.achievements.push_back({"probe_ACH_CAT", 20, "", "", false});
+    HCHECK(hook::trophyList(r, "01002E700C366000", "COCOON").find("probe") == std::string::npos);
+
+    // GameMaker event cave (Katana ZERO, checked with objdump): bit 0 and bit 14 of the array after the counter.
+    {
+        const std::vector<u32> c0 = hook::eventCaveCode(0x146560, 0x25F64D0, 0x25F64D4, 0, 0xD103C3FF, 0x7EFE04);
+        const std::vector<u32> want0 = {0x90012589, 0x91134129, 0xB940012A, 0x1100054A, 0xB900012A,
+                                        0x3940112B, 0x3200016B, 0x3900112B, 0xD103C3FF, 0x141AA620};
+        HCHECK(c0 == want0);
+        const std::vector<u32> c14 = hook::eventCaveCode(0x146560, 0x25F64D0, 0x25F64D4, 14, 0xD103C3FF, 0x7EFE04);
+        HCHECK(c14[5] == 0x3940152B);   // ldrb w11, [x9, #5]
+        HCHECK(c14[6] == 0x321A016B);   // orr  w11, w11, #0x40
+        HCHECK(c14[7] == 0x3900152B);   // strb w11, [x9, #5]
+    }
+    {
+        std::vector<hook::EventSpec> ev;
+        std::string why;
+        HCHECK(hook::parseEvents("# comment\n\nACH_CAT | gml_Object_obj_cat_Other_24 | petting\r\nprobe_X|gml_Script_a\n", ev, why));
+        HCHECK(ev.size() == 2 && ev[0].id == "ACH_CAT" && ev[0].function == "gml_Object_obj_cat_Other_24" &&
+               ev[0].note == "petting" && ev[1].id == "probe_X" && ev[1].function == "gml_Script_a" && ev[1].note.empty());
+        HCHECK(!hook::parseEvents("ACH_CAT gml_Object_obj_cat_Other_24\n", ev, why));
+        HCHECK(!hook::parseEvents("# nothing\n", ev, why));
+    }
+
     std::printf(g_fail ? "hook: %d FAILURE(S)\n" : "hook: all checks passed\n", g_fail);
     return g_fail;
 }

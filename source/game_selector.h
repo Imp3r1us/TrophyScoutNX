@@ -36,6 +36,7 @@ inline constexpr const char* kOutputDir    = "sdmc:/switch/TrophyScout/output";
 inline constexpr const char* kDraftsDir    = "sdmc:/switch/TrophyScout/drafts";
 inline constexpr const char* kHooksDir     = "sdmc:/switch/TrophyScout/hooks";
 inline constexpr const char* kListsDir     = "sdmc:/switch/TrophyScout/lists";   // <TID>.txt: PC / PS4 list
+inline constexpr const char* kEventsDir    = "sdmc:/switch/TrophyScout/events";  // <TID>.txt: GameMaker event hooks
 inline constexpr const char* kKeywordsPath = "sdmc:/switch/TrophyScout/keywords.txt";
 inline constexpr const char* kLogPath      = "sdmc:/switch/TrophyScout/log.txt";
 // Folders of the earlier "string_scanner" builds, still searched for dumped binaries.

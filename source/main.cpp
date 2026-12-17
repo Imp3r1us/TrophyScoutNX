@@ -352,11 +352,65 @@ int main(int argc, char* argv[]) {
                     FILE* mf = active_target.title_id ? std::fopen(metadata_path.c_str(), "rb") : nullptr;
                     const bool unreal = std::find(last_analysis.engines.begin(), last_analysis.engines.end(),
                                                   "Unreal Engine") != last_analysis.engines.end();
+                    // GameMaker: hooks on the game's own events, from an events file (id | gml function).
+                    std::string events_text;
+                    if (FILE* ef = std::fopen((std::string(selector::kEventsDir) + "/" + draft_id + ".txt").c_str(), "rb")) {
+                        char eb[4096];
+                        for (size_t n; (n = std::fread(eb, 1, sizeof(eb), ef)) > 0;) events_text.append(eb, n);
+                        std::fclose(ef);
+                    }
+                    std::vector<hook::EventSpec> events;
+                    std::string events_why;
+                    if (!events_text.empty() && !hook::parseEvents(events_text, events, events_why)) {
+                        applog::write("hook: events file: %s", events_why.c_str());
+                    }
                     if (!active_target.title_id) {
                         if (mf) std::fclose(mf);
                         hook_why = "not an installed game";
+                    } else if (!events.empty() && applet_mode) {
+                        if (mf) std::fclose(mf);
+                        hook_why = "needs the memory of a full app: start the homebrew from a game (hold R)";
+                    } else if (!events.empty()) {
+                        if (mf) std::fclose(mf);
+                        ui::renderStageProgress(active_target.display_name, 6, 7, "Hooking the events file's events",
+                                                "GameMaker scripts and events, free space in main", 0.5,
+                                                keywords.size(), applet_mode);
+                        last_hook = hook::makeEvents(work_nso, events);
+                        hook_tried = true;
+                        // Names from the PC list: the line's id, without probe_ and a _2.. suffix.
+                        for (auto& ach : last_hook.achievements) {
+                            std::string id = ach.name;
+                            if (id.rfind("probe_", 0) == 0) id = id.substr(6);
+                            for (int pass = 0; pass < 2; ++pass) {
+                                for (const auto& x : last_analysis.reference) {
+                                    if (x.id == id && ach.display.empty()) {
+                                        ach.display = x.name;
+                                        ach.desc = x.desc;
+                                        ach.hidden = x.hidden;
+                                    }
+                                }
+                                const size_t us = id.rfind('_');
+                                if (us == std::string::npos || us + 1 >= id.size() ||
+                                    id.find_first_not_of("0123456789", us + 1) != std::string::npos) break;
+                                id = id.substr(0, us);
+                            }
+                        }
+                        for (const auto& l : last_hook.log) applog::write("hook: %s", l.c_str());
+                        if (last_hook.ok) {
+                            hook_game = active_target.title_name.empty() ? active_target.display_name : active_target.title_name;
+                            hook_package = std::string(selector::kHooksDir) + "/" + draft_id;
+                            std::string werr;
+                            if (!hook::writeFiles(last_hook, hook_package, draft_id, hook_game, werr)) {
+                                applog::write("hook: %s", werr.c_str());
+                                hook_package = "(not written: " + werr + ")";
+                            }
+                            applog::write("hook: ready, %zu event(s), package %s", last_hook.hooks.size(), hook_package.c_str());
+                        } else {
+                            applog::write("hook: none: %s", last_hook.why.c_str());
+                        }
                     } else if (!mf && !unreal) {
-                        hook_why = "not a Unity il2cpp game (no global-metadata.dat) or an Unreal game";
+                        hook_why = "not a Unity il2cpp game (no global-metadata.dat) or an Unreal game" +
+                                   std::string(events_why.empty() ? "" : "; events file: " + events_why);
                     } else if (applet_mode) {
                         if (mf) std::fclose(mf);
                         hook_why = "needs the memory of a full app: start the homebrew from a game (hold R)";

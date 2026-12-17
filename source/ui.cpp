@@ -399,6 +399,8 @@ ResultTab buildHookTab(const hook::Result* r, const std::string& why, const std:
         L.push_back("Unlock hooks are made for Unity il2cpp and Unreal Engine games whose achievements");
         L.push_back("are an enum or a name passed to a method that unlocks (Cocoon: TriggerAchievementUnlock,");
         L.push_back("DQ I & II: RequestUnlockAchievement, Hollow Knight: AwardAchievement(\"KEY\")).");
+        L.push_back("GameMaker games: hooks on the game's own events, listed in");
+        L.push_back("switch/TrophyScout/events/<TID>.txt (id | gml function), then analyze again.");
         if (r) {
             L.push_back("");
             L.push_back("What was looked at:");

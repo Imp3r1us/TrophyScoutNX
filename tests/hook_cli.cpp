@@ -1,5 +1,6 @@
 // PC: makes the unlock hook from a copied main + global-metadata.dat, like the console app does.
 // Usage: hook_cli <main_copy.nso> <global-metadata.dat or - for Unreal> <out_dir> <TITLEID> [name] [reference list.txt]
+//        hook_cli <main_copy.nso> events=<events file> <out_dir> <TITLEID> [name] [reference list.txt]   (GameMaker)
 #include "analyzer.h"
 #include "hook.h"
 #include "reflist.h"
@@ -14,7 +15,21 @@ int main(int argc, char** argv) {
         return 2;
     }
     std::vector<u8> m;   // "-": no metadata (Unreal games)
-    if (std::string(argv[2]) != "-") {
+    const std::string a2 = argv[2];
+    std::vector<hook::EventSpec> events;
+    if (a2.rfind("events=", 0) == 0) {
+        FILE* fp = std::fopen(a2.c_str() + 7, "rb");
+        if (!fp) return 1;
+        std::string text;
+        char buf[4096];
+        for (size_t n; (n = std::fread(buf, 1, sizeof(buf), fp)) > 0;) text.append(buf, n);
+        std::fclose(fp);
+        std::string why;
+        if (!hook::parseEvents(text, events, why)) {
+            std::printf("events file: %s\n", why.c_str());
+            return 1;
+        }
+    } else if (a2 != "-") {
         FILE* fp = std::fopen(argv[2], "rb");
         if (!fp) return 1;
         u8 buf[65536];
@@ -33,8 +48,19 @@ int main(int argc, char** argv) {
             if (!e.id.empty()) ids.push_back(e.id);
         }
     }
-    hook::Result r = hook::make(argv[1], m, ids);
-    if (r.ok && argc > 6) {
+    hook::Result r = events.empty() ? hook::make(argv[1], m, ids) : hook::makeEvents(argv[1], events);
+    if (r.ok && !events.empty()) {   // events files use the list's own ids
+        for (auto& x : r.achievements) {
+            for (const auto& y : l.entries) {
+                if (y.id == x.name) {
+                    x.display = y.name;
+                    x.hidden = y.hidden;
+                    x.desc = y.desc;
+                }
+            }
+            std::printf("  %4lld %-26s %s\n", static_cast<long long>(x.value), x.name.c_str(), x.display.c_str());
+        }
+    } else if (r.ok && argc > 6) {
         Analysis a;
         AchievementEnum e;
         e.name = r.enum_name;

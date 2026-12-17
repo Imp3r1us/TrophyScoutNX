@@ -11,6 +11,8 @@ for d in switch-output/work/*/; do
     [ -s "$d/main_copy.nso" ] || continue
     meta="$d/global-metadata.dat"
     [ -s "$meta" ] || meta=-   # no metadata: the Unreal path
+    ev=switch-output/events/$tid.txt   # GameMaker: id | gml function lines
+    [ -s "$ev" ] && meta="events=$ev"
     echo "######## $tid"
     ref=switch-output/lists/$tid.txt   # tools/fetch_steam.py --tid $tid --out switch-output/lists
     if [ -s "$ref" ]; then

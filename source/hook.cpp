@@ -1068,6 +1068,221 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
     return r;
 }
 
+// ---- GameMaker (YYC) event hooks ------------------------------------------------------------------------------
+// A YYC game's scripts and object events are C++ functions, listed in main by name ({"gml_Object_obj_cat_Step_0",
+// code} pairs). Ports often drop the achievement calls, but the events that earned them are still there: an events
+// file maps achievement ids to such functions, and each hook sets its own bit when its function runs.
+
+std::vector<u32> eventCaveCode(u64 cave, u64 counter, u64 bits, u32 bit, u32 displaced, u64 back) {
+    std::vector<u32> c;
+    const s64 page = static_cast<s64>((counter & ~0xFFFull) - (cave & ~0xFFFull)) >> 12;
+    const u32 immlo = static_cast<u32>(page) & 3, immhi = (static_cast<u32>(page) >> 2) & 0x7FFFF;
+    const u32 byte = static_cast<u32>(bits - counter) + bit / 8;   // < 4096
+    const u32 immr = (32 - bit % 8) % 32;                           // orr #(1 << bit%8): one 1, rotated
+    c.push_back(0x90000000u | (immlo << 29) | (immhi << 5) | 9);                          // adrp x9, counter
+    c.push_back(0x91000000u | (static_cast<u32>(counter & 0xFFF) << 10) | (9 << 5) | 9);  // add  x9, x9, :lo12:counter
+    c.push_back(0xB9400000u | (9 << 5) | 10);                                            // ldr  w10, [x9]
+    c.push_back(0x11000000u | (1 << 10) | (10 << 5) | 10);                               // add  w10, w10, #1
+    c.push_back(0xB9000000u | (9 << 5) | 10);                                            // str  w10, [x9]
+    c.push_back(0x39400000u | (byte << 10) | (9 << 5) | 11);                             // ldrb w11, [x9, #byte]
+    c.push_back(0x32000000u | (immr << 16) | (11 << 5) | 11);                            // orr  w11, w11, #bit
+    c.push_back(0x39000000u | (byte << 10) | (9 << 5) | 11);                             // strb w11, [x9, #byte]
+    c.push_back(displaced);                                                              // the moved instruction
+    const s64 rel = static_cast<s64>(back - (cave + c.size() * 4)) / 4;
+    c.push_back(0x14000000u | (static_cast<u32>(rel) & 0x3FFFFFFu));                    // b    back
+    return c;
+}
+
+bool parseEvents(const std::string& text, std::vector<EventSpec>& out, std::string& why) {
+    out.clear();
+    auto trim = [](std::string s) {
+        while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.pop_back();
+        size_t b = 0;
+        while (b < s.size() && (s[b] == ' ' || s[b] == '\t')) ++b;
+        return s.substr(b);
+    };
+    size_t at = 0;
+    int line_no = 0;
+    while (at < text.size()) {
+        size_t nl = text.find('\n', at);
+        if (nl == std::string::npos) nl = text.size();
+        const std::string line = trim(text.substr(at, nl - at));
+        at = nl + 1;
+        ++line_no;
+        if (line.empty() || line[0] == '#') continue;
+        const size_t p1 = line.find('|');
+        if (p1 == std::string::npos) {
+            why = "line " + std::to_string(line_no) + ": expected \"id | function\"";
+            return false;
+        }
+        const size_t p2 = line.find('|', p1 + 1);
+        EventSpec e;
+        e.id = trim(line.substr(0, p1));
+        e.function = trim(line.substr(p1 + 1, p2 == std::string::npos ? std::string::npos : p2 - p1 - 1));
+        if (p2 != std::string::npos) e.note = trim(line.substr(p2 + 1));
+        if (e.id.empty() || e.function.empty()) {
+            why = "line " + std::to_string(line_no) + ": empty id or function";
+            return false;
+        }
+        out.push_back(e);
+    }
+    if (out.empty()) why = "no events in the file";
+    return !out.empty();
+}
+
+Result makeEvents(const std::string& main_nso, const std::vector<EventSpec>& events) {
+    Result r;
+    Image img;
+    if (!loadImage(main_nso, img, r.why)) return r;
+    {
+        int n = 32;
+        while (n > 8 && img.build_id[n - 1] == 0) --n;
+        char b[3];
+        for (int i = 0; i < n; ++i) {
+            std::snprintf(b, sizeof(b), "%02X", img.build_id[i]);
+            r.build_id_full += b;
+            if (i < 8) r.build_id += b;
+        }
+    }
+    const u64 text_end = img.text_off + img.text_size;
+    auto inText = [&](u64 a) { return a > img.text_off && a < text_end; };   // .text starts at 0: 0 is no code
+
+    // GameMaker's function table: a name in .rodata, then its code.
+    const Relocs rel(img);
+    std::vector<std::pair<std::string, u64>> table;
+    for (const auto& x : img.relative) {
+        if (x.second < img.ro_off || x.second >= img.ro_off + img.ro_size) continue;
+        if (img.mem[x.second] != 'g' || img.mem[x.second + 1] != 'm' || img.mem[x.second + 2] != 'l' || img.mem[x.second + 3] != '_') continue;
+        const u64 code = rel.at(x.first + 8);
+        if (!inText(code)) continue;
+        table.emplace_back(cstrAt(img, x.second, 256), code);
+    }
+    if (table.empty()) {
+        r.why = "no GameMaker function table in main (not a YYC game)";
+        return r;
+    }
+    std::sort(table.begin(), table.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+    r.log.push_back("GameMaker: " + std::to_string(table.size()) + " named scripts and events in main");
+
+    // Every b / bl as (target, source), for the dead code check.
+    std::vector<std::pair<u64, u64>> branches;
+    for (u64 a = img.text_off; a + 4 <= text_end; a += 4) {
+        const u32 w = img.rd32(a);
+        if ((w & 0x7C000000u) == 0x14000000u) branches.emplace_back(a + static_cast<u64>(branchOffset(w)), a);
+    }
+    std::sort(branches.begin(), branches.end());
+    auto branchesInto = [&](u64 lo, u64 hi, u64 fn_lo, u64 fn_hi) {   // into [lo, hi) from outside [fn_lo, fn_hi)
+        size_t n = 0;
+        for (auto it = std::lower_bound(branches.begin(), branches.end(), std::pair<u64, u64>(lo, 0));
+             it != branches.end() && it->first < hi; ++it) {
+            n += it->second < fn_lo || it->second >= fn_hi;
+        }
+        return n;
+    };
+
+    // The hooks.
+    std::vector<Target> targets;
+    std::vector<u32> bit_of;
+    for (size_t i = 0; i < events.size(); ++i) {
+        const EventSpec& e = events[i];
+        u64 code = 0;
+        for (const auto& t : table) {
+            if (t.first == e.function) code = t.second;
+        }
+        if (!code) {
+            r.log.push_back("  " + e.id + ": " + e.function + " isn't in main's function table");
+            continue;
+        }
+        const u32 first = img.rd32(code);
+        if (pcRelative(first)) {
+            r.log.push_back("  " + e.id + ": " + e.function + " starts with a PC-relative instruction");
+            continue;
+        }
+        Target t;
+        t.method = e.function;
+        t.address = code;
+        t.first_instruction = first;
+        targets.push_back(t);
+        bit_of.push_back(static_cast<u32>(i));
+        r.achievements.push_back(Achievement{e.id, static_cast<s64>(i), std::string(), std::string(), false});
+    }
+    if (targets.empty()) {
+        r.why = "none of the events file's functions can be hooked (see the log)";
+        return r;
+    }
+
+    // Memory: counter + one bit per line of the events file.
+    const u64 ram_start = (img.end + 15) & ~15ull;
+    r.counter = ram_start;
+    r.bits = ram_start + 4;
+    if (r.bits + (events.size() + 7) / 8 > img.mapped || events.size() > 8 * 4000) {
+        r.why = "no free memory after .bss for the bit array";
+        return r;
+    }
+
+    // Code: after .text when there's room, else in a dead old script (named *old*, called by nothing: only the
+    // name table points to it), whose entry becomes a bare ret.
+    const u64 need = 16 + targets.size() * 48;
+    u64 cave_start = (text_end + 15) & ~15ull, cave_end = img.ro_off;
+    u64 dead = 0;
+    if (cave_end < cave_start + need) {
+        for (size_t k = 0; k + 1 < table.size(); ++k) {
+            const std::string l = lower(table[k].first);
+            const u64 a = table[k].second, size = table[k + 1].second - a;
+            // "old" as a word of the name (draw_sprite_recolored_old_2), not dialogue_receptionist_oldguy:
+            // scripts can still be run by index (dialogues are), only outdated variants are safe to reuse.
+            const bool old_word = contains(l + "_", "_old_");
+            if (l.rfind("gml_script_", 0) != 0 || !old_word || contains(l, "dialogue") || size < need) continue;
+            size_t ptrs = 0;
+            for (const auto& x : img.relative) ptrs += x.second >= a && x.second < a + need;
+            if (ptrs != 1 || branchesInto(a, a + need, a, a + size) != 0) continue;
+            if (!dead || size > cave_end - cave_start) {
+                dead = a;
+                cave_start = a + 16;
+                cave_end = a + size;
+                r.log.push_back("code in " + table[k].first + " (" + hexOf(size) + " bytes, never called)");
+            }
+        }
+        if (!dead) {
+            r.why = "no free space after .text and no unused old script for the hook code";
+            return r;
+        }
+    }
+
+    const char magic[] = "IPS32";
+    r.ips.assign(magic, magic + 5);
+    if (dead) {
+        std::vector<u8> ret;
+        put32(ret, 0xD65F03C0u);
+        ipsRecord(r.ips, dead, ret);
+    }
+    u64 next = cave_start;
+    for (size_t i = 0; i < targets.size(); ++i) {
+        Target t = targets[i];
+        t.cave = next;
+        const std::vector<u32> code = eventCaveCode(t.cave, r.counter, r.bits, bit_of[i], t.first_instruction, t.address + 4);
+        next = (t.cave + code.size() * 4 + 15) & ~15ull;
+        if (next > cave_end) {
+            r.why = "not enough room for the hook code";
+            return r;
+        }
+        std::vector<u8> bytes;
+        for (u32 w : code) put32(bytes, w);
+        ipsRecord(r.ips, t.cave, bytes);
+        std::vector<u8> branch;
+        put32(branch, 0x14000000u | (static_cast<u32>((static_cast<s64>(t.cave) - static_cast<s64>(t.address)) / 4) & 0x3FFFFFFu));
+        ipsRecord(r.ips, t.address, branch);
+        r.hooks.push_back(t);
+    }
+    const char eof[] = "EEOF";
+    r.ips.insert(r.ips.end(), eof, eof + 4);
+    r.enum_name = "GameMaker events";
+    r.log.push_back("hooked " + std::to_string(r.hooks.size()) + " event(s); counter at main+" + hexOf(r.counter) +
+                    ", bits at main+" + hexOf(r.bits));
+    r.ok = true;
+    return r;
+}
+
 std::string trophyList(const Result& r, const std::string& title_id, const std::string& game_name) {
     std::string o = "{\n";
     o += " \"title_id\": \"" + jsonEscape(title_id) + "\",\n";
@@ -1082,8 +1297,10 @@ std::string trophyList(const Result& r, const std::string& title_id, const std::
     o += "],\n \"_calls_counter\": \"" + std::string(counter) + " (u32: how often the game called a hooked method)\",\n";
     o += " \"achievements\": [";
     std::vector<std::string> ids;
+    size_t written = 0;
     for (size_t i = 0; i < r.achievements.size(); ++i) {
         const Achievement& a = r.achievements[i];
+        if (a.name.rfind("probe_", 0) == 0) continue;   // events file lines kept for "check the running game" only
         const std::string pretty = a.display.empty() ? analyzer::prettyAchievementName(a.name) : a.display;
         std::string id = analyzer::slugify(a.name);
         for (int n = 2; std::find(ids.begin(), ids.end(), id) != ids.end(); ++n) id = analyzer::slugify(a.name) + "_" + std::to_string(n);
@@ -1091,7 +1308,7 @@ std::string trophyList(const Result& r, const std::string& title_id, const std::
         char addr[64], mask[16];
         std::snprintf(addr, sizeof(addr), "main+%llX", static_cast<unsigned long long>(r.bits + static_cast<u64>(a.value) / 8));
         std::snprintf(mask, sizeof(mask), "0x%X", 1u << (a.value % 8));
-        o += std::string(i ? "," : "") + "\n  {\"id\": \"" + jsonEscape(id) + "\", \"name\": \"" + jsonEscape(pretty) +
+        o += std::string(written++ ? "," : "") + "\n  {\"id\": \"" + jsonEscape(id) + "\", \"name\": \"" + jsonEscape(pretty) +
              "\", \"desc\": \"" + jsonEscape(a.desc) + "\", \"points\": 10," + (a.hidden ? " \"hidden\": true," : "") +
              "\n   \"rule\": {\"type\": \"memory\", \"value_type\": \"u8\", \"cmp\": \"&\", "
              "\"target\": \"" + mask + "\", \"builds\": {\"" + r.build_id + "\": \"" + addr + "\"}},\n"
@@ -1099,6 +1316,14 @@ std::string trophyList(const Result& r, const std::string& title_id, const std::
     }
     o += "\n ]\n}\n";
     return o;
+}
+
+// An events file with only probe_ lines: nothing for TrophyNX, so its own list for the game stays.
+static bool probesOnly(const Result& r) {
+    for (const auto& a : r.achievements) {
+        if (a.name.rfind("probe_", 0) != 0) return false;
+    }
+    return true;
 }
 
 bool writeFiles(const Result& r, const std::string& dir, const std::string& title_id, const std::string& game_name,
@@ -1134,7 +1359,7 @@ bool writeFiles(const Result& r, const std::string& dir, const std::string& titl
     // hook.txt only in the package (install() writes to the SD card's root without the README).
     if ((with_readme && !writeFile(dir + "/hook.txt", info.data(), info.size())) ||
         !writeFile(patch_dir + "/" + r.build_id_full + ".ips", r.ips.data(), r.ips.size()) ||
-        !writeFile(list_dir + "/" + title_id + ".json", list.data(), list.size()) ||
+        (!probesOnly(r) && !writeFile(list_dir + "/" + title_id + ".json", list.data(), list.size())) ||
         (with_readme && !writeFile(dir + "/README.txt", readme.data(), readme.size()))) {
         why = "can't write the hook files in " + dir;
         return false;
@@ -1241,7 +1466,7 @@ bool installed(const Result& r, const std::string& root, const std::string& titl
 bool install(const Result& r, const std::string& root, const std::string& title_id, const std::string& game_name,
              std::string& why) {
     const std::string list = root + "/switch/TrophyNX/games/" + title_id + ".json";
-    if (exists(list) && !ours(list)) {
+    if (!probesOnly(r) && exists(list) && !ours(list)) {
         const std::string bak = list + ".bak";
         std::remove(bak.c_str());
         if (std::rename(list.c_str(), bak.c_str()) != 0) {

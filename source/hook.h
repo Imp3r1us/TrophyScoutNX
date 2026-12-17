@@ -95,7 +95,18 @@ struct NamedEnum {
 };
 std::vector<NamedEnum> unrealAchievementEnums(const std::string& main_nso, std::string& why);
 
+// GameMaker (YYC) games: ports often drop the achievement calls, but the scripts and object events that earned
+// them are still in main, by name. An events file (switch/TrophyScout/events/<TID>.txt) lists, one per line,
+// "id | gml function | note"; each line's function sets bit <line index> when it runs. Hook code goes after .text,
+// or into a dead old script (named *old*, that nothing calls) when .text has no room.
+struct EventSpec {
+    std::string id, function, note;
+};
+bool parseEvents(const std::string& text, std::vector<EventSpec>& out, std::string& why);
+Result makeEvents(const std::string& main_nso, const std::vector<EventSpec>& events);
+
 // Exposed for the tests.
+std::vector<u32> eventCaveCode(u64 cave, u64 counter, u64 bits, u32 bit, u32 displaced, u64 back);
 std::vector<u32> caveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, u32 limit, u32 displaced, u64 back);
 std::vector<u32> stringCaveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, const std::vector<u32>& table,
                                 u32 displaced, u64 back);
