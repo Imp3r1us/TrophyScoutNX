@@ -1,5 +1,5 @@
 // PC: makes the unlock hook from a copied main + global-metadata.dat, like the console app does.
-// Usage: hook_cli <main_copy.nso> <global-metadata.dat> <out_dir> <TITLEID> [name] [reference list.txt]
+// Usage: hook_cli <main_copy.nso> <global-metadata.dat or - for Unreal> <out_dir> <TITLEID> [name] [reference list.txt]
 #include "analyzer.h"
 #include "hook.h"
 #include "reflist.h"
@@ -13,12 +13,14 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: hook_cli <main.nso> <global-metadata.dat> <out_dir> <TITLEID> [name]\n");
         return 2;
     }
-    FILE* fp = std::fopen(argv[2], "rb");
-    if (!fp) return 1;
-    std::vector<u8> m;
-    u8 buf[65536];
-    for (size_t n; (n = std::fread(buf, 1, sizeof(buf), fp)) > 0;) m.insert(m.end(), buf, buf + n);
-    std::fclose(fp);
+    std::vector<u8> m;   // "-": no metadata (Unreal games)
+    if (std::string(argv[2]) != "-") {
+        FILE* fp = std::fopen(argv[2], "rb");
+        if (!fp) return 1;
+        u8 buf[65536];
+        for (size_t n; (n = std::fread(buf, 1, sizeof(buf), fp)) > 0;) m.insert(m.end(), buf, buf + n);
+        std::fclose(fp);
+    }
     reflist::List l;
     std::vector<std::string> ids;
     if (argc > 6) {
@@ -52,6 +54,31 @@ int main(int argc, char** argv) {
             }
             std::printf("  %4lld %-24s %s\n", static_cast<long long>(x.value), x.name.c_str(),
                         ref ? (ref->name + " (" + ref->how + ")").c_str() : ": not in the list");
+        }
+        // Same as the console app: numbered lists in the enum's order when the names didn't match.
+        size_t named = 0;
+        std::vector<std::string> ref_ids;
+        std::vector<long long> values;
+        for (const auto& y : a.reference) ref_ids.push_back(y.id);
+        for (const auto& x : r.achievements) {
+            named += !x.display.empty();
+            values.push_back(x.value);
+        }
+        if (!r.by_name && named * 2 < values.size()) {
+            const std::vector<int> num = reflist::byNumber(ref_ids, values);
+            size_t n = 0;
+            for (size_t k = 0; k < num.size(); ++k) {
+                if (num[k] < 0) continue;
+                const RefAchievement& y = a.reference[static_cast<size_t>(num[k])];
+                r.achievements[k].display = y.name;
+                r.achievements[k].desc = y.desc;
+                r.achievements[k].hidden = y.hidden;
+                ++n;
+            }
+            std::printf("numbered ids: %zu of %zu achievements named by number\n", n, values.size());
+            for (size_t k = 0; k < num.size() && k < 4; ++k) {
+                std::printf("  %4lld %-40s %s\n", values[k], r.achievements[k].name.c_str(), r.achievements[k].display.c_str());
+            }
         }
     }
     for (const auto& l : r.log) std::printf("%s\n", l.c_str());

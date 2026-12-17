@@ -48,6 +48,11 @@ std::vector<Match> match(const List& list, const std::vector<std::string>& found
 // Returns how many entries matched.
 size_t apply(const List& list, Analysis& a);
 
+// Lists whose ids are one prefix + a number (Steam's ACHIEVEMENT_00 .. ACHIEVEMENT_47) in the same order as the
+// game's enum (EAchievement 0 .. 47): for each value, the index of the id with that number (or number - 1, when the
+// list counts from 1), -1 if none. All -1 unless the ids are numbered that way and most values find one.
+std::vector<int> byNumber(const std::vector<std::string>& ref_ids, const std::vector<long long>& values);
+
 // Exposed for the tests.
 std::vector<std::string> words(const std::string& s);
 int similarity(const std::string& found, const Entry& ref, std::string& how);

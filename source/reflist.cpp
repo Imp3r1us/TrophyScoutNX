@@ -198,6 +198,40 @@ size_t apply(const List& list, Analysis& a) {
     return n;
 }
 
+std::vector<int> byNumber(const std::vector<std::string>& ref_ids, const std::vector<long long>& values) {
+    std::vector<int> out(values.size(), -1);
+    if (ref_ids.empty() || values.empty()) return out;
+    std::string prefix;
+    std::vector<long long> num(ref_ids.size(), -1);
+    for (size_t i = 0; i < ref_ids.size(); ++i) {
+        const std::string& id = ref_ids[i];
+        size_t d = id.size();
+        while (d > 0 && isDigit(id[d - 1])) --d;
+        if (d == id.size() || id.size() - d > 6) return out;
+        if (i == 0) prefix = id.substr(0, d);
+        else if (id.compare(0, d, prefix) != 0 || d != prefix.size()) return out;
+        num[i] = std::stoll(id.substr(d));
+    }
+    size_t best_hits = 0;
+    int best_shift = 0;
+    for (int shift = 0; shift <= 1; ++shift) {
+        size_t hits = 0;
+        for (long long v : values) hits += std::count(num.begin(), num.end(), v + shift) == 1;
+        if (hits > best_hits) {
+            best_hits = hits;
+            best_shift = shift;
+        }
+    }
+    // Most of both sides agree: same count give or take a few, nearly every value found.
+    if (best_hits * 10 < values.size() * 9 || best_hits * 10 < ref_ids.size() * 8) return out;
+    for (size_t k = 0; k < values.size(); ++k) {
+        for (size_t i = 0; i < num.size(); ++i) {
+            if (num[i] == values[k] + best_shift) out[k] = static_cast<int>(i);
+        }
+    }
+    return out;
+}
+
 bool parse(const std::string& text_in, List& out, std::string& why) {
     std::string text = text_in;
     if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF) text.erase(0, 3);   // UTF-8 BOM

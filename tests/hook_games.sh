@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes the unlock hook for every switch-output/work/<TID>/ that has main_copy.nso + global-metadata.dat,
+# Makes the unlock hook for every switch-output/work/<TID>/ with a main_copy.nso (+ global-metadata.dat for Unity),
 # into switch-output/hooks/<TID>/ (same tree as the SD card root).
 set -e
 out=/tmp/tscout
@@ -8,12 +8,14 @@ g++ -std=c++17 -O2 -Wall -Wextra -Isource tests/hook_cli.cpp source/hook.cpp sou
     source/nso.cpp -o "$out/hook_cli"
 for d in switch-output/work/*/; do
     tid=$(basename "$d")
-    [ -s "$d/main_copy.nso" ] && [ -s "$d/global-metadata.dat" ] || continue
+    [ -s "$d/main_copy.nso" ] || continue
+    meta="$d/global-metadata.dat"
+    [ -s "$meta" ] || meta=-   # no metadata: the Unreal path
     echo "######## $tid"
     ref=switch-output/lists/$tid.txt   # tools/fetch_steam.py --tid $tid --out switch-output/lists
     if [ -s "$ref" ]; then
-        "$out/hook_cli" "$d/main_copy.nso" "$d/global-metadata.dat" "switch-output/hooks/$tid" "$tid" "$tid" "$ref" || true
+        "$out/hook_cli" "$d/main_copy.nso" "$meta" "switch-output/hooks/$tid" "$tid" "$tid" "$ref" || true
     else
-        "$out/hook_cli" "$d/main_copy.nso" "$d/global-metadata.dat" "switch-output/hooks/$tid" "$tid" || true
+        "$out/hook_cli" "$d/main_copy.nso" "$meta" "switch-output/hooks/$tid" "$tid" || true
     fi
 done

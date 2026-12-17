@@ -4,6 +4,7 @@
 #include "nso.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -243,7 +244,7 @@ bool unlockingName(const std::string& method, const std::string& type, std::stri
     }
     // queries, resets and progress, wherever the word is: AchievementWasAwarded, DebugResetAchievement...
     const char* not_words[] = {"reset", "clear", "debug", "exist", "was", "check", "remove", "revoke", "progress",
-                               "query", "cheat", "test", "delete", "erase"};
+                               "query", "cheat", "test", "delete", "erase", "ifachiev"};
     for (const char* w : not_words) {
         if (contains(l, w)) {
             reason = std::string("not an unlock (") + w + ")";
@@ -317,6 +318,108 @@ bool writeFile(const std::string& path, const void* data, size_t n) {
     if (!fp) return false;
     const bool ok = std::fwrite(data, 1, n, fp) == n;
     return std::fclose(fp) == 0 && ok;
+}
+
+// ---- Unreal Engine: its reflection data, in main itself --------------------------------------------------------
+// UHT writes, for every UENUM, an array of FEnumeratorParam {const char* NameUTF8 ("EAchievement::X"); int64 Value}
+// and, for every class, FNameNativePtrPair {const char* NameUTF8; FNativeFuncPtr Pointer} mapping each UFUNCTION's
+// name to its exec thunk (execFoo(UObject* Context, FFrame& Stack, void* Result)). The thunk reads the parameters
+// from the script frame and calls the C++ function: for an enum parameter, a byte load into w1 (w0 when static)
+// right before the call.
+
+bool identChar(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; }
+
+// The NUL-terminated string at `at` if it's printable and shorter than `max`, else "".
+std::string cstrAt(const Image& img, u64 at, size_t max) {
+    std::string s;
+    for (u64 o = at; o < img.mem.size() && s.size() < max; ++o) {
+        const char c = static_cast<char>(img.mem[o]);
+        if (c == 0) return s;
+        if (c < 0x20 || c > 0x7E) return std::string();
+        s += c;
+    }
+    return std::string();
+}
+
+struct UeEnum {
+    std::string name;
+    std::vector<il2cpp::EnumMember> members;
+};
+
+struct UeFunction {
+    std::string name;
+    u64 thunk = 0;
+};
+
+void unrealReflection(const Image& img, std::vector<UeEnum>& enums, std::vector<UeFunction>& functions) {
+    std::vector<u64> slots;
+    slots.reserve(img.relative.size());
+    for (const auto& r : img.relative) slots.push_back(r.first);
+    std::sort(slots.begin(), slots.end());
+    auto relocated = [&](u64 at) { return std::binary_search(slots.begin(), slots.end(), at); };
+    const u64 ro_end = img.ro_off + img.ro_size, text_end = img.text_off + img.text_size;
+    for (const auto& r : img.relative) {
+        if ((r.first & 7) || r.second < img.ro_off || r.second >= ro_end) continue;
+        const std::string s = cstrAt(img, r.second, 160);
+        if (s.size() < 3) continue;
+        const size_t sep = s.find("::");
+        bool ident = true;
+        for (size_t i = 0; i < s.size() && ident; ++i) ident = identChar(s[i]) || (sep != std::string::npos && (i == sep || i == sep + 1));
+        if (!ident) continue;
+        if (sep != std::string::npos) {
+            if (sep == 0 || sep + 2 >= s.size() || s.find("::", sep + 2) != std::string::npos || relocated(r.first + 8)) continue;
+            const s64 v = static_cast<s64>(img.rd64(r.first + 8));
+            if (v < -1 || v > (1 << 20)) continue;
+            const std::string type = s.substr(0, sep), member = s.substr(sep + 2);
+            auto it = std::find_if(enums.begin(), enums.end(), [&](const UeEnum& e) { return e.name == type; });
+            if (it == enums.end()) {
+                enums.push_back(UeEnum{type, {}});
+                it = enums.end() - 1;
+            }
+            if (std::none_of(it->members.begin(), it->members.end(), [&](const il2cpp::EnumMember& m) { return m.name == member; })) {
+                it->members.push_back(il2cpp::EnumMember{member, v});
+            }
+        } else if (relocated(r.first + 8)) {
+            const u64 code = img.rd64(r.first + 8);
+            if (code < img.text_off || code >= text_end) continue;
+            const std::string l = lower(s);
+            if (!contains(l, "achiev") && !contains(l, "troph")) continue;
+            if (std::none_of(functions.begin(), functions.end(), [&](const UeFunction& f) { return f.thunk == code; })) {
+                functions.push_back(UeFunction{s, code});
+            }
+        }
+    }
+}
+
+s64 branchOffset(u32 w) {
+    s64 off = w & 0x3FFFFFF;
+    if (off & 0x2000000) off -= 0x4000000;
+    return off * 4;
+}
+
+// The C++ function an exec thunk calls with a byte (an enum) in w0 / w1: 0 when there's none.
+u64 thunkTarget(const Image& img, u64 thunk, u32& reg) {
+    int load_at = -100;
+    u32 load_reg = 32;
+    u64 found = 0;
+    for (int k = 0; k < 128; ++k) {
+        const u64 a = thunk + 4ull * k;
+        const u32 w = img.rd32(a);
+        if ((w & 0xFFE00C00u) == 0x38400000u || (w & 0xFFC00000u) == 0x39400000u) {   // ldurb / ldrb wN
+            load_at = k;
+            load_reg = w & 31;
+        }
+        const bool call = (w & 0xFC000000u) == 0x94000000u || (w & 0xFC000000u) == 0x14000000u;
+        if (call && k - load_at <= 4 && load_reg <= 1) {
+            const u64 t = a + branchOffset(w);
+            if (t < thunk || t >= thunk + 512) {
+                found = t;
+                reg = load_reg;
+            }
+        }
+        if (w == 0xD65F03C0u) break;   // ret
+    }
+    return found;
 }
 
 } // namespace
@@ -463,7 +566,141 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
     r.log.push_back("main: build " + r.build_id_full + ", " + std::to_string(img.relative.size()) +
                     " relocations, .text ends " + hexOf(img.text_off + img.text_size) + ", .bss ends " + hexOf(img.end));
 
+    // Free space: code after .text (up to .rodata), the counter + bit array after .bss (up to the page end).
+    const u64 cave_start = (img.text_off + img.text_size + 15) & ~15ull;
+    const u64 cave_end = img.ro_off;
+    const u64 ram_start = (img.end + 15) & ~15ull;
+    const u64 ram_end = img.mapped;
+
+    struct Candidate {
+        Target t;
+        int rank = 0;
+    };
+    // The platform layer first (the last call before the console's own service), then plain unlock verbs.
+    auto rankOf = [](const std::string& name, const std::string& owner) {
+        const std::string l = lower(name);
+        const int platform = contains(lower(owner), "platform") ? 4 : 0;
+        return platform + (contains(l, "unlock") || contains(l, "trigger") || contains(l, "award") || contains(l, "grant") ? 2 : 1) +
+               (contains(l, "achiev") || contains(l, "troph") ? 1 : 0);
+    };
+    std::vector<Candidate> best;
+    std::vector<il2cpp::EnumMember> best_members;
+    std::string best_enum;
+    std::vector<std::string> ids;
+
     il2cpp::Metadata md;
+    if (metadata.empty()) {
+        // Unreal Engine: UFUNCTIONs that unlock and take an achievement enum, from the reflection data in main.
+        std::vector<UeEnum> enums;
+        std::vector<UeFunction> functions;
+        unrealReflection(img, enums, functions);
+        for (const UeEnum& e : enums) {
+            if (!analyzer::isAchievementEnumName(e.name)) continue;
+            const std::string l = lower(e.name);
+            std::vector<il2cpp::EnumMember> members;
+            bool bytes = true;
+            size_t counts = 0;
+            for (const auto& m : e.members) {
+                if (m.value > 255) bytes = false;
+                const std::string ml = lower(m.name);
+                if (contains(ml, "count") || contains(ml, "value") || contains(ml, "num")) ++counts;
+                if (!analyzer::isSentinelMember(m.name) && !contains(ml, "_max") && m.value >= 0) members.push_back(m);
+            }
+            // Members after COUNT / MAX (VERIFY, REMOVE = 255) are markers, not achievements.
+            s64 end = INT64_MAX;
+            for (const auto& m : e.members) {
+                const std::string ml = lower(m.name);
+                auto ends = [&](const char* x) {
+                    const size_t n = std::strlen(x);
+                    return ml.size() >= n && ml.compare(ml.size() - n, n, x) == 0 && (ml.size() == n || ml[ml.size() - n - 1] == '_');
+                };
+                if (ends("count") || ends("max") || ends("num")) end = std::min(end, m.value);
+            }
+            members.erase(std::remove_if(members.begin(), members.end(), [&](const il2cpp::EnumMember& m) { return m.value >= end; }),
+                          members.end());
+            if (!bytes || members.size() < 2) continue;
+            // Achievement ids, not the kinds of condition they track (OCTOPATH II: MAIN_STORY_CLEAR_COUNT...).
+            if (counts * 4 > e.members.size()) {
+                r.log.push_back("enum " + e.name + ": left out (" + std::to_string(counts) + " of " +
+                                std::to_string(e.members.size()) + " members are counts: condition kinds, not achievements)");
+                continue;
+            }
+            if (contains(l, "status") || contains(l, "state")) {
+                r.log.push_back("enum " + e.name + ": left out (a state, not achievements)");
+                continue;
+            }
+            r.log.push_back("enum " + e.name + ": " + std::to_string(members.size()) + " achievements");
+            if (members.size() > best_members.size()) {
+                best_members = members;
+                best_enum = e.name;
+            }
+        }
+        if (best_enum.empty()) {
+            r.why = functions.empty() && enums.empty()
+                        ? "no Unreal reflection data and no global-metadata.dat: not a Unity il2cpp or Unreal game"
+                        : "no achievement enum in the game's Unreal reflection data";
+            return r;
+        }
+        // Each thunk's callee; then how often each callee is called or pointed to (ICF can merge empty functions).
+        std::vector<std::pair<UeFunction, std::pair<u64, u32>>> calls;
+        for (const UeFunction& f : functions) {
+            std::string reason;
+            if (!unlockingName(f.name, std::string(), reason)) {
+                r.log.push_back("  left out " + f.name + ": " + reason);
+                continue;
+            }
+            u32 reg = 0;
+            const u64 target = thunkTarget(img, f.thunk, reg);
+            if (!target || target < img.text_off || target >= img.text_off + img.text_size) {
+                r.log.push_back("  left out " + f.name + ": its thunk (" + hexOf(f.thunk) + ") passes no byte to a function");
+                continue;
+            }
+            calls.push_back({f, {target, reg}});
+        }
+        std::vector<std::pair<u64, u32>> refs;
+        for (const auto& c : calls) refs.push_back({c.second.first, 0});
+        std::sort(refs.begin(), refs.end());
+        auto bump = [&](u64 t) {
+            auto it = std::lower_bound(refs.begin(), refs.end(), std::make_pair(t, 0u));
+            if (it != refs.end() && it->first == t) ++it->second;
+        };
+        for (u64 a = img.text_off; !refs.empty() && a < img.text_off + img.text_size; a += 4) {
+            const u32 w = img.rd32(a);
+            if ((w & 0x7C000000u) == 0x14000000u) bump(a + branchOffset(w));
+        }
+        for (const auto& rel : img.relative) {
+            if (rel.second >= img.text_off && rel.second < img.text_off + img.text_size) bump(rel.second);
+        }
+        for (const auto& c : calls) {
+            const u64 addr = c.second.first;
+            const u32 n = std::lower_bound(refs.begin(), refs.end(), std::make_pair(addr, 0u))->second;
+            const std::string what = c.first.name + "(" + best_enum + ")";
+            if (n > 2) {
+                r.log.push_back("  left out " + what + ": its code at " + hexOf(addr) + " is reached from " +
+                                std::to_string(n) + " places (shared)");
+                continue;
+            }
+            const u32 first = img.rd32(addr);
+            if (pcRelative(first) && first != 0xD65F03C0u) {   // a bare ret (an empty stub) can be replayed
+                r.log.push_back("  left out " + what + ": starts with a PC-relative instruction");
+                continue;
+            }
+            Candidate cand;
+            cand.t.method = what;
+            cand.t.address = addr;
+            cand.t.arg_register = c.second.second;
+            cand.t.first_instruction = first;
+            cand.rank = rankOf(c.first.name, std::string());
+            if (std::any_of(best.begin(), best.end(), [&](const Candidate& b) { return b.t.address == addr; })) continue;
+            r.log.push_back("  candidate " + what + " at " + hexOf(addr) + " (thunk " + hexOf(c.first.thunk) + ", w" +
+                            std::to_string(cand.t.arg_register) + ")" + (first == 0xD65F03C0u ? ", an empty stub on Switch" : ""));
+            best.push_back(cand);
+        }
+        if (best.empty()) {
+            r.why = "no Unreal function that unlocks passes an achievement enum (see the log)";
+            return r;
+        }
+    } else {
     if (!md.load(metadata, r.why)) return r;
     if (!md.tokensUsable() && !md.methodIndexUsable()) {
         r.why = "metadata v" + std::to_string(md.version()) + ": its methods couldn't be read";
@@ -528,27 +765,6 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
         return addr;
     };
 
-    // Free space: code after .text (up to .rodata), the counter + bit array after .bss (up to the page end).
-    const u64 cave_start = (img.text_off + img.text_size + 15) & ~15ull;
-    const u64 cave_end = img.ro_off;
-    const u64 ram_start = (img.end + 15) & ~15ull;
-    const u64 ram_end = img.mapped;
-
-    struct Candidate {
-        Target t;
-        int rank = 0;
-    };
-    // The platform layer first (the last call before the console's own service), then plain unlock verbs.
-    auto rankOf = [](const std::string& name, const std::string& owner) {
-        const std::string l = lower(name);
-        const int platform = contains(lower(owner), "platform") ? 4 : 0;
-        return platform + (contains(l, "unlock") || contains(l, "trigger") || contains(l, "award") || contains(l, "grant") ? 2 : 1) +
-               (contains(l, "achiev") || contains(l, "troph") ? 1 : 0);
-    };
-    std::vector<Candidate> best;
-    std::vector<il2cpp::EnumMember> best_members;
-    std::string best_enum;
-
     // 1. Methods taking an achievement enum.
     for (const il2cpp::Enum& e : md.enums()) {
         const std::string full = e.ns.empty() ? e.name : e.ns + "." + e.name;
@@ -597,7 +813,6 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
     }
 
     // 2. Otherwise methods taking the achievement's name (System.String): UnlockAchievement("ACH_X"), as PC ports do.
-    std::vector<std::string> ids;
     if (best.empty()) {
         s32 string_type = -1;
         for (size_t t = 0; t < md.typeCount() && string_type < 0; ++t) {
@@ -643,6 +858,7 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
         }
         r.log.push_back("string ids: " + std::to_string(ids.size()) + " known names (PC list and ids found in the game)");
     }
+    }   // il2cpp
     std::stable_sort(best.begin(), best.end(), [](const Candidate& a, const Candidate& b) { return a.rank > b.rank; });
     if (best.size() > kMaxHooks) best.resize(kMaxHooks);
     const bool by_name = !ids.empty();

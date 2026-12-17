@@ -302,7 +302,8 @@ int main(int argc, char* argv[]) {
                     }
                 }
 
-                // Unity il2cpp: unlock hook (exefs patch + TrophyNX memory list) from main + global-metadata.dat.
+                // Unlock hook (exefs patch + TrophyNX memory list): Unity il2cpp from main + global-metadata.dat,
+                // Unreal Engine from the reflection data in main.
                 last_hook = hook::Result();
                 hook_tried = false;
                 hook_status.clear();
@@ -313,11 +314,15 @@ int main(int argc, char* argv[]) {
                 {
                     const std::string metadata_path = work_dir + "/global-metadata.dat";
                     FILE* mf = active_target.title_id ? std::fopen(metadata_path.c_str(), "rb") : nullptr;
-                    if (!mf) {
-                        hook_why = active_target.title_id ? "not a Unity il2cpp game (no global-metadata.dat)"
-                                                          : "not an installed game";
+                    const bool unreal = std::find(last_analysis.engines.begin(), last_analysis.engines.end(),
+                                                  "Unreal Engine") != last_analysis.engines.end();
+                    if (!active_target.title_id) {
+                        if (mf) std::fclose(mf);
+                        hook_why = "not an installed game";
+                    } else if (!mf && !unreal) {
+                        hook_why = "not a Unity il2cpp game (no global-metadata.dat) or an Unreal game";
                     } else if (applet_mode) {
-                        std::fclose(mf);
+                        if (mf) std::fclose(mf);
                         hook_why = "needs the memory of a full app: start the homebrew from a game (hold R)";
                     } else {
                         ui::renderStageProgress(active_target.display_name, 6, 7, "Looking for an unlock hook",
@@ -325,8 +330,10 @@ int main(int argc, char* argv[]) {
                                                 keywords.size(), applet_mode);
                         std::vector<u8> metadata;
                         u8 buf[65536];
-                        for (size_t n; (n = std::fread(buf, 1, sizeof(buf), mf)) > 0;) metadata.insert(metadata.end(), buf, buf + n);
-                        std::fclose(mf);
+                        for (size_t n; mf && (n = std::fread(buf, 1, sizeof(buf), mf)) > 0;) {
+                            metadata.insert(metadata.end(), buf, buf + n);
+                        }
+                        if (mf) std::fclose(mf);   // none: Unreal
                         // Names for games that unlock by name: the PC list's ids first, then ids found in the game.
                         std::vector<std::string> ids;
                         for (const auto& r : last_analysis.reference) {
@@ -345,6 +352,25 @@ int main(int argc, char* argv[]) {
                                 ach.display = r->name;
                                 ach.desc = r->desc;
                                 ach.hidden = r->hidden;
+                            }
+                        }
+                        // Numbered lists (ACHIEVEMENT_00..) in the enum's order, when the names didn't match.
+                        if (!last_hook.by_name && !last_analysis.reference.empty()) {
+                            std::vector<std::string> ref_ids;
+                            for (const auto& x : last_analysis.reference) ref_ids.push_back(x.id);
+                            std::vector<long long> values;
+                            size_t named = 0;
+                            for (const auto& ach : last_hook.achievements) {
+                                values.push_back(ach.value);
+                                named += !ach.display.empty();
+                            }
+                            const std::vector<int> num = reflist::byNumber(ref_ids, values);
+                            for (size_t k = 0; named * 2 < values.size() && k < num.size(); ++k) {
+                                if (num[k] < 0) continue;
+                                const RefAchievement& x = last_analysis.reference[static_cast<size_t>(num[k])];
+                                last_hook.achievements[k].display = x.name;
+                                last_hook.achievements[k].desc = x.desc;
+                                last_hook.achievements[k].hidden = x.hidden;
                             }
                         }
                         for (const auto& l : last_hook.log) applog::write("hook: %s", l.c_str());

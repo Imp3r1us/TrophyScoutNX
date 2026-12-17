@@ -88,6 +88,26 @@ int runReflistTests() {
     RCHECK(is("SunBoss_Completed", "ACH_COMPLETE_SUN"));
     RCHECK(analyzer::referenceFor(a, "Moon_Bullet3") == nullptr);
 
+    // Numbered Steam ids in the enum's order (DRAGON QUEST I & II HD-2D: ACHIEVEMENT_00 = EAchievement 0).
+    {
+        std::vector<std::string> ids;
+        for (int i = 0; i < 48; ++i) ids.push_back((i < 10 ? "ACHIEVEMENT_0" : "ACHIEVEMENT_") + std::to_string(i));
+        std::vector<long long> values;
+        for (int i = 0; i < 48; ++i) values.push_back(i);
+        std::vector<int> n = reflist::byNumber(ids, values);
+        RCHECK(n.size() == 48 && n[0] == 0 && n[2] == 2 && n[47] == 47);
+        // Counting from 1: ACH_1 is value 0.
+        std::vector<std::string> one;
+        for (int i = 1; i <= 48; ++i) one.push_back("ACH_" + std::to_string(i));
+        n = reflist::byNumber(one, values);
+        RCHECK(n[0] == 0 && n[47] == 47);
+        // Not numbered (COCOON's ids) or too different in size: nothing.
+        n = reflist::byNumber({"ACH_CLK_MOON_4", "ACH_BUL_ABL"}, {0, 1});
+        RCHECK(n[0] == -1 && n[1] == -1);
+        n = reflist::byNumber(std::vector<std::string>(ids.begin(), ids.begin() + 10), values);
+        RCHECK(n[0] == -1);
+    }
+
     std::printf(g_fail ? "reflist: %d FAILURE(S)\n" : "reflist: all checks passed\n", g_fail);
     return g_fail;
 }
