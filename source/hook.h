@@ -1,0 +1,76 @@
+#pragma once
+
+// Unlock hook for Unity il2cpp games: when the game unlocks an achievement it calls one of its own methods with
+// the achievement's enum value (Cocoon: PlatformManager.TriggerAchievementUnlock(AchievementType)). On Switch that
+// call goes to a platform layer that records nothing TrophyNX can read. The hook is an Atmosphere exefs patch
+// (IPS, for one exact build of main) that makes such methods first set bit <value> of a small bit array in
+// main's free memory; TrophyNX's live module reads that bit array ("memory" rules, cmp "&") and unlocks.
+//
+// Everything is found automatically:
+//  - main: segments, MOD0 / dynamic relocations (to follow pointers), the free space after .text (code) and
+//    after .bss (the bit array);
+//  - metadata: the enums named after achievements, the methods with code that take one as their first
+//    parameter and whose name unlocks (Unlock / Award / Trigger...), their address through the image's
+//    method pointer table (Il2CppCodeGenModule, found by its name);
+//  - patch: per method, its first instruction becomes a branch to a code cave that sets the bit, replays that
+//    instruction and branches back. Methods starting with a PC-relative instruction are left out.
+// Portable (no libnx): the console app and tests/hook_cli.cpp use it.
+#include "il2cpp.h"
+#include "types.h"
+
+#include <string>
+#include <vector>
+
+namespace hook {
+
+struct Target {
+    std::string method;      // "Geometric.Platform.PlatformManager.TriggerAchievementUnlock(achievementType)"
+    u64 address = 0;         // offset in main
+    u32 arg_register = 0;    // w0..w7 holding the enum value
+    u32 first_instruction = 0;
+    u64 cave = 0;            // where its cave code goes
+};
+
+struct Achievement {
+    std::string name;        // enum member
+    s64 value = 0;
+};
+
+struct Result {
+    bool ok = false;
+    std::string why;                    // when !ok
+    std::vector<std::string> log;       // what was looked at and why each candidate was kept or left out
+
+    std::string build_id_full;          // hex of the significant bytes: the .ips file name
+    std::string build_id;               // first 8 bytes: TrophyNX's "builds" key
+    std::string enum_name;
+    std::vector<Achievement> achievements;
+    std::vector<Target> hooks;
+    u64 counter = 0;                    // main offset of a u32 call counter (how often a hooked method ran)
+    u64 bits = 0;                       // main offset of the bit array: value v -> byte bits + v/8, bit v%8
+    std::vector<u8> ips;                // IPS32 patch
+};
+
+// main_nso: main as an NSO file (work/<id>/main_copy.nso). metadata: global-metadata.dat.
+Result make(const std::string& main_nso, const std::vector<u8>& metadata);
+
+// TrophyNX game list with one "memory" achievement per enum member.
+std::string trophyList(const Result& r, const std::string& title_id, const std::string& game_name);
+
+// Writes <dir>/atmosphere/exefs_patches/TrophyScout_<TID>/<build>.ips, <dir>/switch/TrophyNX/games/<TID>.json
+// and <dir>/README.txt: the same tree as the SD card's root.
+bool writeFiles(const Result& r, const std::string& dir, const std::string& title_id, const std::string& game_name,
+                std::string& why, bool readme = true);
+
+// On the SD card itself (root "sdmc:"). install() keeps a TrophyNX list that isn't ours as <TID>.json.bak and
+// uninstall() puts it back.
+bool installed(const Result& r, const std::string& root, const std::string& title_id);
+bool install(const Result& r, const std::string& root, const std::string& title_id, const std::string& game_name,
+             std::string& why);
+bool uninstall(const Result& r, const std::string& root, const std::string& title_id, std::string& why);
+
+// Exposed for the tests.
+std::vector<u32> caveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, u32 limit, u32 displaced, u64 back);
+bool pcRelative(u32 instruction);
+
+} // namespace hook

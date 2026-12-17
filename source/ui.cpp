@@ -1,0 +1,456 @@
+#include "ui.h"
+#include "analyzer.h"
+#include "game_selector.h"
+#include "hook.h"
+#include "nso.h"
+#include "scanner.h"
+
+#include <switch.h>
+#include <algorithm>
+#include <cstdarg>
+#include <cstdio>
+
+namespace ui {
+
+namespace {
+
+const char* sourceTag(GameSourceType t) {
+    switch (t) {
+        case GameSourceType::SdDirectory:    return "SD-DIR";
+        case GameSourceType::SdFile:         return "SD-NSO";
+        case GameSourceType::SdPackageNsp:   return "NSP   ";
+        case GameSourceType::SdPackageXci:   return "XCI   ";
+        case GameSourceType::InstalledTitle: return "TITLE ";
+    }
+    return "OTHER ";
+}
+
+void drawDivider(char ch = '-') {
+    char line[kConsoleCols + 1];
+    std::fill_n(line, kConsoleCols - 1, ch);
+    line[kConsoleCols - 1] = '\0';
+    std::printf("%s\n", line);
+}
+
+void renderHeader(const char* subtitle, size_t keyword_count, bool applet_mode) {
+    consoleClear();
+    std::printf("\x1b[1;36mTrophyScout\x1b[0m - main analyzer for TrophyNX              ");
+    if (applet_mode) {
+        std::printf("\x1b[33m[Applet Mode]\x1b[0m\n");
+    } else {
+        std::printf("\x1b[32m[Full RAM]\x1b[0m\n");
+    }
+    std::printf("\x1b[37m%-54s\x1b[0m | Keywords: \x1b[32m%zu\x1b[0m\n",
+                fitText(subtitle, 54).c_str(), keyword_count);
+    drawDivider('=');
+}
+
+void moveToRow(int row) {
+    std::printf("\x1b[%d;1H", row);
+}
+
+void drawProgressBar(double progress_01, int width) {
+    if (progress_01 < 0.0) progress_01 = 0.0;
+    if (progress_01 > 1.0) progress_01 = 1.0;
+    int filled = static_cast<int>(progress_01 * width + 0.5);
+    std::printf("[");
+    for (int i = 0; i < width; ++i) {
+        std::putchar(i < filled ? '#' : '.');
+    }
+    std::printf("] %3d%%", static_cast<int>(progress_01 * 100.0 + 0.5));
+}
+
+} // namespace
+
+void init() {
+    consoleInit(NULL);
+}
+
+void exit() {
+    consoleExit(NULL);
+}
+
+bool isAppletMode() {
+    AppletType at = appletGetAppletType();
+    return at != AppletType_Application && at != AppletType_SystemApplication;
+}
+
+std::string fitText(const std::string& text, size_t max_len) {
+    if (max_len == 0) return "";
+    if (text.size() <= max_len) return text;
+    if (max_len <= 3) return text.substr(0, max_len);
+    return text.substr(0, max_len - 3) + "...";
+}
+
+void renderGameList(const std::vector<GameTarget>& targets,
+                    size_t selected_idx,
+                    size_t scroll_offset,
+                    const std::string& status_banner,
+                    size_t keyword_count,
+                    bool applet_mode) {
+    renderHeader("Select a game/binary to unpack and scan", keyword_count, applet_mode);
+
+    if (!status_banner.empty()) {
+        std::printf("\x1b[36m%s\x1b[0m\n", fitText(status_banner, 78).c_str());
+    } else {
+        std::printf("SD roots: sdmc:/switch/TrophyScout/{games,input}/\n");
+    }
+    drawDivider('-');
+
+    if (targets.empty()) {
+        std::printf("\n\x1b[33mNo games or NSO binaries found.\x1b[0m\n\n");
+        std::printf("Installed games are listed automatically (main is read from the game).\n");
+        std::printf("Dumped 'main' binaries can also go in:\n");
+        std::printf("  sdmc:/switch/TrophyScout/games/<TITLEID or name>/main\n");
+        std::printf("or directly in:\n");
+        std::printf("  sdmc:/switch/TrophyScout/input/\n");
+    } else {
+        const size_t end = std::min(targets.size(), scroll_offset + kListVisibleRows);
+        for (size_t i = scroll_offset; i < end; ++i) {
+            const GameTarget& t = targets[i];
+            const bool sel = (i == selected_idx);
+            const char* ready = t.has_main ? "*" : " ";
+
+            if (sel) {
+                std::printf("\x1b[7m> [%s] %s %-60s\x1b[0m\n",
+                            sourceTag(t.source_type),
+                            ready,
+                            fitText(t.display_name, 60).c_str());
+            } else {
+                const char* color = t.has_main ? "\x1b[32m" : "\x1b[90m";
+                std::printf("  %s[%s] %s\x1b[0m %-60s\n",
+                            color,
+                            sourceTag(t.source_type),
+                            ready,
+                            fitText(t.display_name, 60).c_str());
+            }
+        }
+
+        moveToRow(33);
+        drawDivider('-');
+        const GameTarget& cur = targets[selected_idx];
+        std::printf("Item %zu/%zu | ID: %-22s | Main: %s\n",
+                    selected_idx + 1,
+                    targets.size(),
+                    fitText(cur.id, 22).c_str(),
+                    !cur.has_main ? "\x1b[33mNo extracted main\x1b[0m"
+                                  : (cur.from_exefs ? "\x1b[32mFrom the game\x1b[0m" : "\x1b[32mDumped file\x1b[0m"));
+        std::printf("Src : %s\n",
+                    fitText(cur.has_main ? cur.resolved_main_path : cur.source_path, 72).c_str());
+    }
+
+    moveToRow(42);
+    drawDivider('=');
+    std::printf("\x1b[32m[Up/Down]\x1b[0m Move  \x1b[32m[A]\x1b[0m Analyze  \x1b[32m[X]\x1b[0m Reload Keywords  \x1b[32m[Y]\x1b[0m Rescan  \x1b[32m[+]\x1b[0m Exit\n");
+    std::printf("(* = main available: dumped file or read from the installed game)");
+    consoleUpdate(NULL);
+}
+
+void renderStageProgress(const std::string& game_name,
+                         int stage_num,
+                         int total_stages,
+                         const std::string& stage_title,
+                         const std::string& detail,
+                         double progress_01,
+                         size_t keyword_count,
+                         bool applet_mode) {
+    renderHeader("Processing selected target...", keyword_count, applet_mode);
+
+    std::printf("\nTarget : \x1b[1;37m%s\x1b[0m\n\n", fitText(game_name, 68).c_str());
+    std::printf("Stage %d/%d : \x1b[36m%s\x1b[0m\n\n",
+                stage_num, total_stages, fitText(stage_title, 65).c_str());
+
+    std::printf("Progress  : ");
+    drawProgressBar(progress_01, 46);
+    std::printf("\n\n");
+
+    if (!detail.empty()) {
+        std::printf("Status    : %s\n", fitText(detail, 66).c_str());
+    }
+
+    moveToRow(43);
+    drawDivider('=');
+    std::printf("Please wait... Do not remove the SD card.");
+    consoleUpdate(NULL);
+}
+
+namespace {
+
+std::string fmt(const char* f, ...) __attribute__((format(printf, 1, 2)));
+std::string fmt(const char* f, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, f);
+    std::vsnprintf(buf, sizeof(buf), f, ap);
+    va_end(ap);
+    return buf;
+}
+
+// Word-wraps text to the console width, `indent` spaces on the following lines.
+void addWrapped(std::vector<std::string>& out, const std::string& text, size_t indent = 2, size_t width = 78) {
+    size_t pos = 0;
+    bool first = true;
+    while (pos < text.size()) {
+        const size_t room = width - (first ? 0 : indent);
+        size_t end = std::min(text.size(), pos + room);
+        if (end < text.size()) {
+            const size_t sp = text.rfind(' ', end);
+            if (sp != std::string::npos && sp > pos) end = sp;
+        }
+        out.push_back((first ? "" : std::string(indent, ' ')) + text.substr(pos, end - pos));
+        pos = end;
+        while (pos < text.size() && text[pos] == ' ') ++pos;
+        first = false;
+    }
+}
+
+std::string addr(u64 v) { return fmt("0x%08llX", static_cast<unsigned long long>(v)); }
+
+// Where a string was found, in 10 columns: its address in main, or the game file's name.
+std::string where(const FoundString& s) {
+    if (s.segment.rfind("romfs:", 0) != 0) return addr(s.address);
+    const size_t slash = s.segment.rfind('/');
+    std::string name = slash == std::string::npos ? s.segment : s.segment.substr(slash + 1);
+    if (name.size() > 10) name = name.substr(0, 9) + "~";
+    return fmt("%-10s", name.c_str());
+}
+
+} // namespace
+
+std::vector<ResultTab> buildResultTabs(const GameTarget& target,
+                                       const NsoDecompressResult& nso_res,
+                                       const ScanResult& scan_res,
+                                       const Analysis& a,
+                                       const OutputPaths& paths) {
+    std::vector<ResultTab> tabs;
+
+    ResultTab sum;
+    sum.title = "Summary";
+    auto& L = sum.lines;
+    L.push_back("Game     : " + fitText(target.display_name, 68));
+    L.push_back("Build id : " + a.build_id + "  (" + std::to_string(nso_res.total_decompressed_size / 1024) + " KB decompressed)");
+    if (a.engines.empty()) {
+        L.push_back("Engine   : not recognised (native C/C++?)");
+    } else {
+        for (size_t i = 0; i < a.engines.size(); ++i) {
+            L.push_back((i ? "           " : "Engine   : ") + a.engines[i] + "  [" + fitText(a.engine_evidence[i], 40) + "]");
+        }
+    }
+    addWrapped(L, "Reader   : " + a.reader_guess + " - " + a.reader_reason, 11);
+    L.push_back(fmt("Found    : %zu achievement ids, %zu other texts, %zu save hints, %zu key candidates",
+                    a.achievement_ids.size(), a.achievement_strings.size(), a.save_hints.size(), a.key_candidates.size()));
+    for (const auto& e : a.achievement_enums) {
+        L.push_back(fmt("Enum     : %s, %zu achievements with their numbers (Achievements tab)", fitText(e.name, 40).c_str(),
+                        e.members.size()));
+    }
+    L.push_back(fmt("Symbols  : %zu (%zu imported, %zu exported functions), %zu of interest",
+                    a.symbols_total, a.symbols_imported, a.functions_exported, a.symbols.size()));
+    L.push_back(fmt("Keywords : %zu match(es)%s", scan_res.matches.size(), scan_res.truncated ? " (capped)" : ""));
+    L.push_back("");
+    if (!a.features.empty()) {
+        L.push_back("What the imports say:");
+        for (const auto& f : a.features) addWrapped(L, "- " + f);
+        L.push_back("");
+    }
+    if (!a.notes.empty()) {
+        L.push_back("Notes:");
+        for (const auto& n : a.notes) addWrapped(L, "- " + n);
+        L.push_back("");
+    }
+    L.push_back("Files:");
+    L.push_back("  Draft list : " + paths.draft_json);
+    L.push_back("  Analysis   : " + paths.analysis_txt);
+    L.push_back("  Keywords   : " + paths.keyword_txt);
+    L.push_back("  main (NSO) : " + paths.main_copy);
+    L.push_back("");
+    addWrapped(L, "Review the draft (rules are guesses: \"_draft\": \"maybe\"), then copy it to "
+                  "sdmc:/switch/TrophyNX/games/ or share it for TrophyNX's drafts/.");
+    tabs.push_back(std::move(sum));
+
+    ResultTab ach;
+    size_t enum_members = 0;
+    for (const auto& e : a.achievement_enums) enum_members += e.members.size();
+    ach.title = fmt("Achiev. %zu", enum_members + a.achievement_ids.size());
+    for (const auto& e : a.achievement_enums) {
+        ach.lines.push_back(fmt("-- enum %s: %zu (complete list, with numbers) --", fitText(e.name, 40).c_str(),
+                                e.members.size()));
+        for (const auto& m : e.members) {
+            ach.lines.push_back(fmt("%6lld  ", static_cast<long long>(m.value)) + fitText(m.name, 44) + "  -> " +
+                                fitText(analyzer::prettyAchievementName(m.name), 22));
+        }
+        ach.lines.push_back("");
+    }
+    if (a.achievement_ids.empty() && a.achievement_enums.empty()) ach.lines.push_back("No achievement ids found.");
+    if (!a.achievement_ids.empty() && !a.achievement_enums.empty()) ach.lines.push_back("-- ids found as strings --");
+    for (const auto& s : a.achievement_ids) {
+        ach.lines.push_back(where(s) + "  " + fitText(s.text, 46) + "  -> " +
+                            fitText(analyzer::prettyAchievementName(s.text), 18));
+    }
+    if (!a.achievement_strings.empty()) {
+        ach.lines.push_back("");
+        ach.lines.push_back("-- other achievement / trophy / unlock text --");
+        for (const auto& s : a.achievement_strings) ach.lines.push_back(where(s) + "  " + fitText(s.text, 66));
+    }
+    tabs.push_back(std::move(ach));
+
+    ResultTab fn;
+    fn.title = fmt("Funcs %zu", a.symbols.size());
+    if (a.symbols.empty()) fn.lines.push_back("No interesting symbols (the game may export none).");
+    for (const auto& s : a.symbols) {
+        const std::string where = s.imported ? std::string("import    ") : addr(s.address);
+        fn.lines.push_back(fmt("%-5.5s ", s.category.c_str()) + where + " " + fitText(s.name, 61));
+    }
+    tabs.push_back(std::move(fn));
+
+    ResultTab sk;
+    sk.title = fmt("Saves %zu", a.save_hints.size() + a.key_candidates.size());
+    sk.lines.push_back("-- save file hints --");
+    if (a.save_hints.empty()) sk.lines.push_back("(none)");
+    for (const auto& s : a.save_hints) sk.lines.push_back(where(s) + "  " + fitText(s.text, 66));
+    sk.lines.push_back("");
+    sk.lines.push_back("-- key candidates (try as AES keys; never post them publicly) --");
+    if (a.key_candidates.empty()) sk.lines.push_back("(none)");
+    for (const auto& s : a.key_candidates) sk.lines.push_back(where(s) + "  " + s.text);
+    tabs.push_back(std::move(sk));
+
+    ResultTab files;
+    files.title = fmt("Files %zu", a.game_files.size());
+    for (const auto& n : a.game_files_notes) addWrapped(files.lines, "- " + n);
+    files.lines.push_back("");
+    files.lines.push_back("-- files named after achievements / stats / saves (size, path) --");
+    if (a.game_files.empty()) files.lines.push_back("(none)");
+    for (const auto& f : a.game_files) files.lines.push_back(fitText(f, 79));
+    tabs.push_back(std::move(files));
+
+    ResultTab kw;
+    kw.title = fmt("Kw %zu", scan_res.matches.size());
+    if (scan_res.matches.empty()) kw.lines.push_back("No keyword matches (keywords.txt).");
+    for (const auto& m : scan_res.matches) {
+        kw.lines.push_back(fmt("0x%08llX %-7.7s %-12.12s ", static_cast<unsigned long long>(m.offset),
+                               m.segment_name.c_str(), m.keyword.c_str()) + fitText(m.context, 45));
+    }
+    tabs.push_back(std::move(kw));
+    return tabs;
+}
+
+void renderResults(const GameTarget& target,
+                   const std::vector<ResultTab>& tabs,
+                   size_t tab_idx,
+                   size_t line_scroll,
+                   size_t keyword_count,
+                   bool applet_mode,
+                   const std::string& extra_hint) {
+    renderHeader(fitText("Analysis: " + target.display_name, 54).c_str(), keyword_count, applet_mode);
+
+    for (size_t i = 0; i < tabs.size(); ++i) {
+        if (i == tab_idx) std::printf("\x1b[7m %s \x1b[0m", tabs[i].title.c_str());
+        else std::printf(" \x1b[36m%s\x1b[0m ", tabs[i].title.c_str());
+    }
+    std::printf("\n");
+    drawDivider('-');
+
+    if (tab_idx < tabs.size()) {
+        const auto& lines = tabs[tab_idx].lines;
+        const size_t end = std::min(lines.size(), line_scroll + kResultVisibleRows);
+        for (size_t i = line_scroll; i < end; ++i) {
+            std::printf("%s\n", fitText(lines[i], 79).c_str());
+        }
+
+        moveToRow(42);
+        drawDivider('=');
+        std::printf("\x1b[32m[L/R]\x1b[0m Tab  \x1b[32m[Up/Down]\x1b[0m Scroll  \x1b[32m[Left/Right]\x1b[0m Page  (%zu-%zu/%zu)\n",
+                    lines.empty() ? 0 : line_scroll + 1, end, lines.size());
+    }
+    std::printf("%s\x1b[32m[B]\x1b[0m Back to List  \x1b[32m[X]\x1b[0m Reload Keywords  \x1b[32m[+]\x1b[0m Exit",
+                extra_hint.c_str());
+    consoleUpdate(NULL);
+}
+
+ResultTab buildHookTab(const hook::Result* r, const std::string& why, const std::string& package_dir, bool installed,
+                       const std::string& status) {
+    ResultTab t;
+    t.title = "Hook";
+    auto& L = t.lines;
+    if (!status.empty()) {
+        addWrapped(L, ">> " + status, 3);
+        L.push_back("");
+    }
+    if (!r || !r->ok) {
+        L.push_back("No unlock hook for this game.");
+        addWrapped(L, "Why: " + (r ? r->why : why), 5);
+        L.push_back("");
+        L.push_back("Unlock hooks are made for Unity il2cpp games whose achievements are an enum");
+        L.push_back("passed to a method that unlocks (Cocoon: TriggerAchievementUnlock).");
+        if (r) {
+            L.push_back("");
+            L.push_back("What was looked at:");
+            for (const auto& l : r->log) addWrapped(L, "  " + l, 4);
+        }
+        return t;
+    }
+    L.push_back(installed ? "Installed: yes  (press Y twice to uninstall)" : "Installed: no  (press Y twice to install)");
+    L.push_back("Build    : " + r->build_id_full + "  (only this version of the game)");
+    L.push_back("Enum     : " + fitText(r->enum_name, 66));
+    for (const auto& h : r->hooks) {
+        addWrapped(L, fmt("Hooks    : %s at main+%llX, value in w%u", h.method.c_str(),
+                          static_cast<unsigned long long>(h.address), h.arg_register), 11);
+    }
+    L.push_back(fmt("Memory   : bits at main+%llX, call counter (u32) at main+%llX",
+                    static_cast<unsigned long long>(r->bits), static_cast<unsigned long long>(r->counter)));
+    L.push_back("");
+    addWrapped(L, "Install writes atmosphere/exefs_patches/TrophyScout_<id>/" + r->build_id_full +
+                      ".ips and switch/TrophyNX/games/<id>.json (it replaces TrophyNX's list for this game; "
+                      "an existing one is kept as .json.bak). Restart the game after. TrophyNX needs "
+                      "Atmosphere's cheats on to read the bits. Only unlocks from then on are seen.", 0);
+    addWrapped(L, "Package (README + same files, for a PC): " + package_dir, 0);
+    L.push_back("");
+    L.push_back(fmt("%zu achievements:", r->achievements.size()));
+    for (const auto& a : r->achievements) {
+        L.push_back(fmt("  %4lld  %s", static_cast<long long>(a.value), fitText(a.name, 70).c_str()));
+    }
+    L.push_back("");
+    L.push_back("How it was found:");
+    for (const auto& l : r->log) addWrapped(L, "  " + l, 4);
+    return t;
+}
+
+void renderError(const std::string& game_name,
+                 const std::string& stage,
+                 const std::string& error_msg,
+                 size_t keyword_count,
+                 bool applet_mode) {
+    renderHeader("Operation Failed", keyword_count, applet_mode);
+
+    std::printf("\n\x1b[1;31m[ERROR]\x1b[0m Stage : %s\n", fitText(stage, 60).c_str());
+    std::printf("        Target: %s\n\n", fitText(game_name, 60).c_str());
+    drawDivider('-');
+    std::printf("\n\x1b[31m");
+
+    // Word-wrap error message cleanly at 76 columns
+    size_t pos = 0;
+    while (pos < error_msg.size()) {
+        size_t nl = error_msg.find('\n', pos);
+        size_t line_end = (nl != std::string::npos && nl - pos <= 76)
+                              ? nl
+                              : std::min(error_msg.size(), pos + 76);
+        if (line_end < error_msg.size() && line_end != nl) {
+            size_t sp = error_msg.rfind(' ', line_end);
+            if (sp != std::string::npos && sp > pos) {
+                line_end = sp;
+            }
+        }
+        std::printf("  %s\n", error_msg.substr(pos, line_end - pos).c_str());
+        pos = line_end;
+        while (pos < error_msg.size() && (error_msg[pos] == ' ' || error_msg[pos] == '\n')) {
+            ++pos;
+        }
+    }
+    std::printf("\x1b[0m\n");
+
+    moveToRow(42);
+    drawDivider('=');
+    std::printf("\x1b[32m[B]\x1b[0m Back to Game List  \x1b[32m[X]\x1b[0m Reload Keywords  \x1b[32m[+]\x1b[0m Exit");
+    consoleUpdate(NULL);
+}
+
+} // namespace ui

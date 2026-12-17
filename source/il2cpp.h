@@ -1,0 +1,94 @@
+#pragma once
+
+// Unity il2cpp global-metadata.dat (versions 24-31), read on demand: types, methods, parameters, fields with
+// their constant values, images. Record layouts changed across versions (and v24 came in three without saying
+// which): the layout whose every record checks out is used.
+#include "types.h"
+
+#include <string>
+#include <vector>
+
+namespace il2cpp {
+
+struct TypeDef {
+    std::string name, ns;
+    s32 byval_type = -1;     // index of this type in the binary's type table: what parameters refer to
+    s32 field_start = -1;
+    u16 field_count = 0;
+    s32 method_start = -1;
+    u16 method_count = 0;
+    std::string full() const { return ns.empty() ? name : ns + "." + name; }
+};
+
+struct MethodDef {
+    std::string name;
+    s32 declaring_type = -1;
+    s32 param_start = -1;
+    u16 param_count = 0;
+    u32 token = 0;           // 0x06xxxxxx: its row (xxxxxx) indexes its image's method pointer table (v24.2+)
+    u16 flags = 0;           // 0x10 static, 0x400 abstract
+};
+
+struct ParamDef {
+    std::string name;
+    s32 type = -1;           // compare with TypeDef::byval_type
+};
+
+struct ImageDef {
+    std::string name;        // "Assembly-CSharp.dll"
+    s32 type_start = 0;
+    u32 type_count = 0;
+};
+
+struct EnumMember {
+    std::string name;
+    s64 value = 0;
+};
+
+struct Enum {
+    s32 type_index = -1;
+    std::string ns, name;
+    std::vector<EnumMember> members;
+};
+
+class Metadata {
+public:
+    bool load(std::vector<u8> bytes, std::string& why);
+
+    u32 version() const { return version_; }
+    // Method pointers are found by token from v24.2 on (per-image tables); older files use other tables.
+    bool tokensUsable() const { return methods_ok_ && !old_methods_; }
+
+    size_t typeCount() const { return td_count_; }
+    size_t methodCount() const { return m_count_; }
+    size_t imageCount() const { return img_count_; }
+    TypeDef type(size_t i) const;
+    MethodDef method(size_t i) const;
+    ParamDef param(size_t i) const;
+    ImageDef image(size_t i) const;
+    std::string imageOfType(s32 type_index) const;
+
+    // Every enum (first field "value__"), with its members' constant values.
+    std::vector<Enum> enums() const;
+
+    std::string str(u32 index) const;
+
+private:
+    u32 rd32(u64 at) const;
+    s32 rds32(u64 at) const { return static_cast<s32>(rd32(at)); }
+    u16 rd16(u64 at) const;
+
+    std::vector<u8> m_;
+    u32 version_ = 0;
+    u64 str_off_ = 0, str_size_ = 0;
+    u64 td_off_ = 0, fld_off_ = 0, fdv_off_ = 0, fdv_size_ = 0, data_off_ = 0, data_size_ = 0;
+    u64 meth_off_ = 0, par_off_ = 0, img_off_ = 0;
+    size_t td_count_ = 0, fld_count_ = 0, m_count_ = 0, par_count_ = 0, img_count_ = 0;
+    // layouts
+    u32 td_rec_ = 0, td_byval_ = 0, td_field_start_ = 0, td_field_count_ = 0, td_method_start_ = 0, td_method_count_ = 0;
+    u32 fld_rec_ = 0, par_rec_ = 0, par_type_ = 0, img_rec_ = 0;
+    u32 m_rec_ = 0, m_pstart_ = 0, m_token_ = 0, m_flags_ = 0, m_pcount_ = 0;
+    bool methods_ok_ = false, old_methods_ = false;
+};
+
+} // namespace il2cpp

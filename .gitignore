@@ -1,0 +1,17 @@
+# build output
+build/
+*.nro
+*.nso
+*.elf
+*.nacp
+*.pfs0
+*.lst
+*.map
+
+# copied from the console: game code, game files and logs (never commit or share these)
+switch-output/
+
+# console keys: never in the repo
+*.keys
+prod.keys
+title.keys

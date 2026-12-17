@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.nro binary
+*.nso binary
+*.dat binary

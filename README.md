@@ -1,0 +1,102 @@
+# TrophyScout
+
+> **Status: 0.x, testing.** Results and unlock hooks need checking on real games before they're trusted.
+> Formerly "GameUnlockNX": its old SD folder `sdmc:/switch/GameUnlockNX/` is still searched for `prod.keys`,
+> everything else now lives in `sdmc:/switch/TrophyScout/`.
+
+A Switch homebrew research companion for [TrophyNX](https://github.com/Imp3r1us/TrophyNX). It reads a game's
+`main` (its code), decompresses it and finds what helps write an achievement list:
+
+| Tab | What |
+|---|---|
+| **Summary** | engine (Unity, Unreal, GameMaker, Godot, ...), build id, the TrophyNX reader to start from, what the SDK imports say (`nn::fs::MountSaveData`, AES from `nn::crypto`, LZ4...), notes on where to look next |
+| **Achievements** | achievement ids left in the code (`ACH_BOSS_RUSH`, `NEW_ACHIEVEMENT_1_5`, `Trophy_Gold`...) and other achievement / trophy / unlock text |
+| **Functions** | dynamic symbols about achievements, saves and crypto (demangled, with addresses) |
+| **Saves/keys** | save file names / mount paths, and 16/24/32-character strings that could be AES keys or passwords |
+| **Files** | the game's own files (romfs): per-engine results and the files named after achievements / stats / saves |
+| **Kw** | the raw keyword search (`keywords.txt`, ASCII + UTF-16LE) |
+
+## Use
+
+1. Copy `TrophyScout.nro` to `sdmc:/switch/`.
+2. Put your console's `prod.keys` (Lockpick_RCM) in `sdmc:/switch/`. Games bought on the eShop also need
+   `title.keys` there (their ticket is encrypted for your console). Keys are only read, never logged.
+3. Open it. Installed games are listed; `main` is taken from the game's program NCA (its update first),
+   decrypted with those keys. The system won't mount a game's code for homebrew (2002-6001), hence the keys.
+   A dumped `main` also works: `sdmc:/switch/TrophyScout/games/<TITLEID>/main` (or `.../input/`).
+   Every step is logged in `sdmc:/switch/TrophyScout/log.txt`.
+4. **A** analyzes, **L / R** switch tabs, **Up / Down** scroll, **Left / Right** page, **B** goes back.
+
+Files (`sdmc:/switch/TrophyScout/`):
+
+- `drafts/<TITLEID>.json` — a **draft** TrophyNX list: `reader` guess, `save_files` from the hints, one
+  achievement per id found (`count` rule on that name, `"_draft": "maybe"`). Review it, then copy it to
+  `sdmc:/switch/TrophyNX/games/`.
+- `output/<id>_analysis.txt` — everything found; `output/<id>_results.{txt,json}` — keyword matches.
+- `work/<id>/main_copy.nso` — the `main` as read, for Ghidra or TrophyNX's PC tools.
+
+Key candidates are for your own saves: never put a real key in a TrophyNX commit, issue or PR.
+
+After `main`, the game's own files (romfs) are searched, since most engines keep the game's names there. They
+are mounted with the update when the system allows it, else decrypted from the base game's NCA (without the
+update's changes). Per engine:
+
+- **Unity il2cpp**: `global-metadata.dat`, every C# name (`AchievementManager`, `ACH_...`) and string literal,
+  and the enums named after achievements (`TrophyId`, `AchievementType`...): the game's complete list with each
+  one's number, which becomes the draft. A copy is saved as `work/<id>/global-metadata.dat` for PC tools.
+- **Unity Mono**: `Assembly-CSharp*.dll`.
+- **GameMaker**: the string table (STRG) of `data.win` / `game.win`.
+- **Godot**: the `.pck` (first 256 MB).
+- **Any engine**: files named after achievements / trophies / stats / saves are listed; text ones like
+  `achievements.json` give their ids.
+- **Unreal**: paks are listed only (Oodle, often AES-encrypted).
+
+- **Unity assets**: `resources.assets`, `sharedassets*.assets`, `level*` (smallest first), where ScriptableObjects
+  such as an "Achievements" asset keep their ids.
+
+`main` is read for ASCII and UTF-16 strings (C# / MonoGame and Unreal keep theirs in UTF-16), and enum values
+such as `EAchievementType::EPILOGUE_CLEAR` count as ids. Localized files (`localization/<lang>/achievements.json`)
+are read in English only; `steam_api.dll` and other third-party libraries are skipped.
+
+At most 768 MB of game files are read per game. Engine API names (`achievement_post_score`,
+`psn_unlock_trophy`) and lock / mutex "unlock" messages are not counted as achievements.
+
+## Unlock hooks (Unity il2cpp games)
+
+Some games keep no trace of their achievements in the save: on Switch the unlock goes to a platform
+layer that records nothing. For Unity il2cpp games the app can make an **unlock hook** by itself:
+
+1. From `global-metadata.dat` it finds the enum named after achievements (Cocoon:
+   `Geometric.Achievements.AchievementType`, 18 values) and the methods with code on Switch that take it
+   and unlock (`PlatformManager.TriggerAchievementUnlock`). Their addresses come from the image's method
+   table in main (found by the image's name, relocations applied: RELA or RELR).
+2. It writes an Atmosph�re exefs patch (IPS32) for that exact build of main: the method's first instruction
+   branches to code placed in the free space after `.text`, which sets bit `<value>` of a bit array in the
+   free memory after `.bss`, replays the instruction and returns. A u32 before the bits counts the calls.
+3. It writes a TrophyNX list with one `memory` rule per enum value (`u8`, `cmp "&"`, the bit's mask).
+
+The **Hook** tab shows what was found. Press **Y twice** to install (or uninstall) it on the SD card:
+`atmosphere/exefs_patches/TrophyScout_<id>/<build>.ips` and `switch/TrophyNX/games/<id>.json` (an existing
+list there is kept as `.json.bak` and put back on uninstall). Restart the game afterwards. The same files
+plus a README are always written to `switch/TrophyScout/hooks/<id>/`.
+
+Limits: only unlocks after the patch is installed are seen; a game update changes the build, so make the
+hook again; metadata older than v24.2 (Unity 2018 and older) isn't supported; methods that start with a
+PC-relative instruction are skipped. The enum names are only a draft: rename them in the list.
+
+On a PC: `sh tests/hook_games.sh` makes the hooks for every `switch-output/work/<id>/` that has
+`main_copy.nso` and `global-metadata.dat`.
+
+## Checking on a PC
+
+Copy `sdmc:/switch/TrophyScout/work/` to `switch-output/work/`, then
+`docker run --rm -v "$(pwd -W)":/src -w /src devkitpro/devkita64 sh tests/check_mains.sh` runs the same analyzer
+on every `main_copy.nso` and writes the reports to `switch-output/pc-check/` (main only: the game's files need
+the console).
+
+## Build
+
+```sh
+docker run --rm -m 6g -v "$PWD":/src -w /src devkitpro/devkita64 make -j3
+docker run --rm -v "$PWD":/src -w /src devkitpro/devkita64 sh tests/run.sh   # host tests
+```

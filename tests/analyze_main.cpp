@@ -1,0 +1,55 @@
+// PC check: runs the console's analyzer on a copied main (work/<TID>/main_copy.nso) and writes the same report
+// the Switch writes (main only; the game files need the console). Usage: analyze_main <main.nso> <out_dir> <TID>
+#include "analyzer.h"
+#include "engines.h"
+#include "nso.h"
+
+#include <cstdio>
+#include <string>
+#include <vector>
+
+// analyze_main --metadata <global-metadata.dat>: every enum, achievement ones first.
+static int dumpEnums(const char* path) {
+    FILE* fp = std::fopen(path, "rb");
+    if (!fp) return 1;
+    std::vector<u8> m;
+    u8 buf[65536];
+    for (size_t n; (n = std::fread(buf, 1, sizeof(buf), fp)) > 0;) m.insert(m.end(), buf, buf + n);
+    std::fclose(fp);
+    std::string why;
+    const auto enums = engines::il2cppEnums(m, why);
+    std::printf("%s: %zu enums%s%s\n", path, enums.size(), why.empty() ? "" : ": ", why.c_str());
+    for (const auto& e : enums) {
+        if (!analyzer::isAchievementEnumName(e.name) && !analyzer::isAchievementEnumName(e.ns)) continue;
+        std::printf("== %s%s%s (%zu)\n", e.ns.c_str(), e.ns.empty() ? "" : ".", e.name.c_str(), e.members.size());
+        for (const auto& mbr : e.members) {
+            std::printf("  %6lld  %s%s\n", static_cast<long long>(mbr.value), mbr.name.c_str(),
+                        analyzer::isSentinelMember(mbr.name) ? "  (sentinel, left out)" : "");
+        }
+    }
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    if (argc == 3 && std::string(argv[1]) == "--metadata") return dumpEnums(argv[2]);
+    if (argc < 4) {
+        std::fprintf(stderr, "usage: analyze_main <main.nso> <out_dir> <TITLEID>\n");
+        return 2;
+    }
+    const std::string out = argv[2], tid = argv[3];
+    const std::string bin = out + "/" + tid + "_main.bin";
+    const NsoDecompressResult layout = nso::parseAndDecompressNso(argv[1], bin);
+    if (!layout.success) {
+        std::fprintf(stderr, "%s: %s\n", tid.c_str(), layout.error.c_str());
+        return 1;
+    }
+    Analysis a = analyzer::analyze(bin, layout);
+    std::remove(bin.c_str());
+    analyzer::guessReader(a);
+    std::string err;
+    analyzer::writeReport(out + "/" + tid + "_analysis.txt", tid, tid, layout, a, err);
+    analyzer::writeTrophyDraft(out + "/" + tid + ".json", tid, tid, a, err);
+    std::printf("%s ids %zu, texts %zu, saves %zu, keys %zu, symbols %zu\n", tid.c_str(), a.achievement_ids.size(),
+                a.achievement_strings.size(), a.save_hints.size(), a.key_candidates.size(), a.symbols.size());
+    return 0;
+}

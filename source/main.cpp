@@ -1,0 +1,464 @@
+#include "analyzer.h"
+#include "applog.h"
+#include "engines.h"
+#include "exefs.h"
+#include "game_selector.h"
+#include "hook.h"
+#include "nso.h"
+#include "scanner.h"
+#include "ui.h"
+
+#include <switch.h>
+#include <algorithm>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace {
+
+enum class ScreenState {
+    GameList,
+    ScanResults,
+    ErrorView
+};
+
+void adjustListScroll(size_t selected, size_t total, size_t& scroll_offset) {
+    if (total == 0) {
+        scroll_offset = 0;
+        return;
+    }
+    if (selected < scroll_offset) {
+        scroll_offset = selected;
+    } else if (selected >= scroll_offset + ui::kListVisibleRows) {
+        scroll_offset = selected - ui::kListVisibleRows + 1;
+    }
+}
+
+} // namespace
+
+int main(int argc, char* argv[]) {
+    (void)argc;
+    (void)argv;
+
+    ui::init();
+    const bool applet_mode = ui::isAppletMode();
+
+    PadState pad {};
+    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+    padInitializeDefault(&pad);
+
+    selector::ensureBaseDirectories();
+    applog::setPath(selector::kLogPath);
+    applog::write("---- TrophyScout %s started, applet type %d (%s)", APP_VERSION_STR,
+                  static_cast<int>(appletGetAppletType()), applet_mode ? "applet mode" : "application");
+    std::vector<std::string> keywords = scanner::loadKeywords(selector::kKeywordsPath, true);
+
+    std::string status_banner;
+    std::vector<GameTarget> targets = selector::discoverGameTargets(status_banner);
+
+    ScreenState state = ScreenState::GameList;
+    size_t selected_idx = 0;
+    size_t list_scroll = 0;
+
+    GameTarget active_target;
+    NsoDecompressResult last_nso_res;
+    ScanResult last_scan_res;
+    Analysis last_analysis;
+    ui::OutputPaths last_paths;
+    std::vector<ui::ResultTab> result_tabs;
+    size_t result_tab = 0;
+    hook::Result last_hook;
+    bool hook_tried = false;
+    std::string hook_why, hook_package, hook_status, hook_tid, hook_game;
+    size_t hook_tab = 0;          // index of the Hook tab in result_tabs, 0 = none
+    bool hook_confirm = false;    // Y pressed once on the Hook tab
+    auto refreshHookTab = [&]() {
+        if (hook_tab == 0 || hook_tab >= result_tabs.size()) return;
+        const bool inst = last_hook.ok && hook::installed(last_hook, "sdmc:", hook_tid);
+        result_tabs[hook_tab] = ui::buildHookTab(hook_tried ? &last_hook : nullptr, hook_why, hook_package, inst, hook_status);
+    };
+    std::string last_error_stage;
+    std::string last_error_msg;
+    size_t line_scroll = 0;
+
+    bool dirty = true;
+    u64 hold_ticks = 0;
+
+    while (appletMainLoop()) {
+        padUpdate(&pad);
+        const u64 kDown = padGetButtonsDown(&pad);
+        const u64 kHeld = padGetButtons(&pad);
+
+        if (kDown & HidNpadButton_Plus) {
+            break;
+        }
+
+        // Key auto-repeat for smooth scrolling when D-Pad Up/Down is held
+        bool repeat_up = false;
+        bool repeat_down = false;
+        const bool up_held = (kHeld & (HidNpadButton_Up | HidNpadButton_StickLUp)) != 0;
+        const bool down_held = (kHeld & (HidNpadButton_Down | HidNpadButton_StickLDown)) != 0;
+        if (up_held || down_held) {
+            ++hold_ticks;
+            if (hold_ticks > 20 && (hold_ticks % 4) == 0) {
+                repeat_up = up_held;
+                repeat_down = down_held;
+            }
+        } else {
+            hold_ticks = 0;
+        }
+
+        const bool press_up = ((kDown & (HidNpadButton_Up | HidNpadButton_StickLUp)) != 0) || repeat_up;
+        const bool press_down = ((kDown & (HidNpadButton_Down | HidNpadButton_StickLDown)) != 0) || repeat_down;
+
+        if (kDown & HidNpadButton_X) {
+            keywords = scanner::loadKeywords(selector::kKeywordsPath, true);
+            status_banner = "Reloaded " + std::to_string(keywords.size()) + " keyword(s) from keywords.txt";
+            dirty = true;
+        }
+
+        if (state == ScreenState::GameList) {
+            if (kDown & HidNpadButton_Y) {
+                targets = selector::discoverGameTargets(status_banner);
+                selected_idx = 0;
+                list_scroll = 0;
+                dirty = true;
+            }
+
+            if (!targets.empty()) {
+                if (press_up) {
+                    if (selected_idx == 0) {
+                        selected_idx = targets.size() - 1;
+                    } else {
+                        --selected_idx;
+                    }
+                    adjustListScroll(selected_idx, targets.size(), list_scroll);
+                    dirty = true;
+                } else if (press_down) {
+                    selected_idx = (selected_idx + 1) % targets.size();
+                    adjustListScroll(selected_idx, targets.size(), list_scroll);
+                    dirty = true;
+                }
+            }
+
+            if ((kDown & HidNpadButton_A) && !targets.empty()) {
+                active_target = targets[selected_idx];
+                const std::string safe_id = selector::sanitizeFileName(active_target.id);
+                const std::string work_dir = std::string(selector::kWorkDir) + "/" + safe_id;
+                const std::string work_nso = work_dir + "/main_copy.nso";
+                const std::string work_bin = work_dir + "/main_decompressed.bin";
+                const std::string draft_id = active_target.title_id ? selector::titleIdHex(active_target.title_id) : safe_id;
+                last_paths.keyword_txt = std::string(selector::kOutputDir) + "/" + safe_id + "_results.txt";
+                last_paths.keyword_json = std::string(selector::kOutputDir) + "/" + safe_id + "_results.json";
+                last_paths.analysis_txt = std::string(selector::kOutputDir) + "/" + safe_id + "_analysis.txt";
+                last_paths.draft_json = std::string(selector::kDraftsDir) + "/" + draft_id + ".json";
+                last_paths.main_copy = work_nso;
+                const char* copy_title = active_target.from_exefs ? "Reading main from the installed game"
+                                                                  : "Copying main binary to working folder";
+
+                selector::ensureDirectoryRecursive(work_dir);
+                applog::write("analyze: %s (%s) from %s", active_target.display_name.c_str(),
+                              active_target.id.c_str(), active_target.resolved_main_path.c_str());
+
+                // Stage 1: Copy/unpack main binary to working directory
+                std::string copy_err;
+                u64 last_ui_bytes = 0;
+                ui::renderStageProgress(active_target.display_name, 1, 7,
+                                        copy_title,
+                                        work_nso, 0.0, keywords.size(), applet_mode);
+
+                bool ok = selector::copyMainBinaryToWork(
+                    active_target, work_nso, copy_err,
+                    [&](u64 done, u64 total) {
+                        if (done == total || done - last_ui_bytes >= 512 * 1024) {
+                            last_ui_bytes = done;
+                            double p = (total > 0) ? static_cast<double>(done) / static_cast<double>(total) : 1.0;
+                            ui::renderStageProgress(active_target.display_name, 1, 7,
+                                                    copy_title,
+                                                    std::to_string(done / 1024) + " / " + std::to_string(total / 1024) + " KB",
+                                                    p, keywords.size(), applet_mode);
+                        }
+                    });
+
+                if (!ok) {
+                    last_error_stage = "Step 1: Unpack / Copy main Binary";
+                    last_error_msg = copy_err;
+                    applog::write("error: %s: %s", last_error_stage.c_str(), last_error_msg.c_str());
+                    state = ScreenState::ErrorView;
+                    dirty = true;
+                    continue;
+                }
+
+                // Stage 2 & 3: NSO0 Header Validation & LZ4 Segment Decompression
+                ui::renderStageProgress(active_target.display_name, 2, 7,
+                                        "Validating NSO0 header & bounds",
+                                        work_nso, 0.25, keywords.size(), applet_mode);
+
+                last_nso_res = nso::parseAndDecompressNso(
+                    work_nso, work_bin,
+                    [&](size_t seg_idx, size_t seg_count, const std::string& seg_name, double seg_p) {
+                        double overall = (static_cast<double>(seg_idx) + seg_p) /
+                                         static_cast<double>(std::max<size_t>(1, seg_count));
+                        ui::renderStageProgress(active_target.display_name, 3, 7,
+                                                "Decompressing LZ4 segments -> main_decompressed.bin",
+                                                "Segment " + seg_name + " (" + std::to_string(seg_idx + 1) +
+                                                "/" + std::to_string(seg_count) + ")",
+                                                overall, keywords.size(), applet_mode);
+                    });
+
+                if (!last_nso_res.success) {
+                    last_error_stage = "Step 2/3: NSO0 Parsing & LZ4 Decompression";
+                    last_error_msg = last_nso_res.error;
+                    applog::write("error: %s: %s", last_error_stage.c_str(), last_error_msg.c_str());
+                    state = ScreenState::ErrorView;
+                    dirty = true;
+                    continue;
+                }
+
+                // Stage 4: Chunked Keyword Scanning (128 KB + overlap)
+                u64 last_scan_ui = 0;
+                ui::renderStageProgress(active_target.display_name, 4, 7,
+                                        "Scanning decompressed binary (128 KB chunked + overlap)",
+                                        "Searching ASCII & UTF-16LE keywords...",
+                                        0.0, keywords.size(), applet_mode);
+
+                last_scan_res = scanner::scanBinaryChunked(
+                    work_bin, last_nso_res, keywords,
+                    [&](u64 done, u64 total, size_t matches_found) {
+                        if (done == total || done - last_scan_ui >= 512 * 1024) {
+                            last_scan_ui = done;
+                            double p = (total > 0) ? static_cast<double>(done) / static_cast<double>(total) : 1.0;
+                            ui::renderStageProgress(active_target.display_name, 4, 7,
+                                                    "Scanning decompressed binary (128 KB chunked + overlap)",
+                                                    std::to_string(done / 1024) + " / " + std::to_string(total / 1024) +
+                                                    " KB | Matches: " + std::to_string(matches_found),
+                                                    p, keywords.size(), applet_mode);
+                        }
+                    });
+
+                if (!last_scan_res.success) {
+                    last_error_stage = "Step 4: Chunked Keyword Scanning";
+                    last_error_msg = last_scan_res.error;
+                    applog::write("error: %s: %s", last_error_stage.c_str(), last_error_msg.c_str());
+                    state = ScreenState::ErrorView;
+                    dirty = true;
+                    continue;
+                }
+
+                // Stage 5: Analysis for TrophyNX (engine, achievement ids, save hints, keys, symbols)
+                last_analysis = analyzer::analyze(
+                    work_bin, last_nso_res,
+                    [&](double p, const std::string& what) {
+                        ui::renderStageProgress(active_target.display_name, 5, 7,
+                                                "Analyzing for TrophyNX", what, p,
+                                                keywords.size(), applet_mode);
+                    });
+                if (!last_analysis.success) {
+                    last_error_stage = "Step 5: Analysis";
+                    last_error_msg = last_analysis.error;
+                    applog::write("error: %s: %s", last_error_stage.c_str(), last_error_msg.c_str());
+                    state = ScreenState::ErrorView;
+                    dirty = true;
+                    continue;
+                }
+
+                // Stage 6: The game's own files (romfs), where most engines keep the game's names.
+                if (active_target.title_id != 0) {
+                    ui::renderStageProgress(active_target.display_name, 6, 7, "Opening the game's files",
+                                            "mounting, or decrypting the base game with prod.keys", 0.0,
+                                            keywords.size(), applet_mode);
+                    GameFiles files;
+                    std::string files_why;
+                    if (exefs::openGameFiles(active_target.title_id, files, files_why)) {
+                        engines::scanGameFiles(files, last_analysis, [&](double p, const std::string& what) {
+                            ui::renderStageProgress(active_target.display_name, 6, 7,
+                                                    "Searching the game's files (" + files.how + ")", what, p,
+                                                    keywords.size(), applet_mode);
+                        }, work_dir);
+                    } else {
+                        last_analysis.game_files_notes.push_back("Couldn't open the game's files: " + files_why);
+                    }
+                } else {
+                    last_analysis.game_files_notes.push_back("Not an installed game: only main was read.");
+                }
+                analyzer::guessReader(last_analysis);
+
+                // Unity il2cpp: unlock hook (exefs patch + TrophyNX memory list) from main + global-metadata.dat.
+                last_hook = hook::Result();
+                hook_tried = false;
+                hook_status.clear();
+                hook_why.clear();
+                hook_package.clear();
+                hook_confirm = false;
+                hook_tid = draft_id;
+                {
+                    const std::string metadata_path = work_dir + "/global-metadata.dat";
+                    FILE* mf = active_target.title_id ? std::fopen(metadata_path.c_str(), "rb") : nullptr;
+                    if (!mf) {
+                        hook_why = active_target.title_id ? "not a Unity il2cpp game (no global-metadata.dat)"
+                                                          : "not an installed game";
+                    } else if (applet_mode) {
+                        std::fclose(mf);
+                        hook_why = "needs the memory of a full app: start the homebrew from a game (hold R)";
+                    } else {
+                        ui::renderStageProgress(active_target.display_name, 6, 7, "Looking for an unlock hook",
+                                                "achievement enum, unlocking methods, free space in main", 0.5,
+                                                keywords.size(), applet_mode);
+                        std::vector<u8> metadata;
+                        u8 buf[65536];
+                        for (size_t n; (n = std::fread(buf, 1, sizeof(buf), mf)) > 0;) metadata.insert(metadata.end(), buf, buf + n);
+                        std::fclose(mf);
+                        last_hook = hook::make(work_nso, metadata);
+                        hook_tried = true;
+                        for (const auto& l : last_hook.log) applog::write("hook: %s", l.c_str());
+                        if (last_hook.ok) {
+                            hook_game = active_target.title_name.empty() ? active_target.display_name : active_target.title_name;
+                            hook_package = std::string(selector::kHooksDir) + "/" + draft_id;
+                            std::string werr;
+                            if (!hook::writeFiles(last_hook, hook_package, draft_id, hook_game, werr)) {
+                                applog::write("hook: %s", werr.c_str());
+                                hook_package = "(not written: " + werr + ")";
+                            }
+                            applog::write("hook: ready, %zu method(s), %zu achievements, package %s",
+                                          last_hook.hooks.size(), last_hook.achievements.size(), hook_package.c_str());
+                        } else {
+                            applog::write("hook: none: %s", last_hook.why.c_str());
+                        }
+                    }
+                }
+
+                // Stage 7: Reports + TrophyNX draft list
+                ui::renderStageProgress(active_target.display_name, 7, 7,
+                                        "Writing reports and the TrophyNX draft",
+                                        last_paths.draft_json, 0.5, keywords.size(), applet_mode);
+                std::string report_err;
+                const std::string game_name = active_target.title_name.empty() ? active_target.display_name
+                                                                               : active_target.title_name;
+                if (!scanner::writeReports(active_target, last_nso_res, last_scan_res,
+                                           last_paths.keyword_txt, last_paths.keyword_json, report_err) ||
+                    !analyzer::writeReport(last_paths.analysis_txt, game_name, active_target.id,
+                                           last_nso_res, last_analysis, report_err) ||
+                    !analyzer::writeTrophyDraft(last_paths.draft_json, draft_id, game_name,
+                                                last_analysis, report_err)) {
+                    last_error_stage = "Step 7: Write reports";
+                    last_error_msg = report_err;
+                    applog::write("error: %s: %s", last_error_stage.c_str(), last_error_msg.c_str());
+                    state = ScreenState::ErrorView;
+                    dirty = true;
+                    continue;
+                }
+
+                // The decompressed copy can be 100+ MB: drop it. main_copy.nso stays, for Ghidra / PC tools.
+                std::remove(work_bin.c_str());
+
+                applog::write("done: %zu ids, %zu save hints, %zu keys, %zu symbols; draft %s",
+                              last_analysis.achievement_ids.size(), last_analysis.save_hints.size(),
+                              last_analysis.key_candidates.size(), last_analysis.symbols.size(),
+                              last_paths.draft_json.c_str());
+                result_tabs = ui::buildResultTabs(active_target, last_nso_res, last_scan_res,
+                                                  last_analysis, last_paths);
+                hook_tab = 0;
+                if (hook_tried || active_target.title_id) {
+                    // after Achievements
+                    hook_tab = std::min<size_t>(2, result_tabs.size());
+                    result_tabs.insert(result_tabs.begin() + hook_tab, ui::ResultTab());
+                    refreshHookTab();
+                }
+                result_tab = 0;
+                line_scroll = 0;
+                state = ScreenState::ScanResults;
+                dirty = true;
+            }
+        } else if (state == ScreenState::ScanResults) {
+            const bool on_hook = hook_tab != 0 && result_tab == hook_tab;
+            if (!on_hook || (kDown & (HidNpadButton_L | HidNpadButton_R | HidNpadButton_ZL | HidNpadButton_ZR | HidNpadButton_B))) {
+                hook_confirm = false;
+            }
+            if (on_hook && last_hook.ok && (kDown & HidNpadButton_Y)) {
+                const bool inst = hook::installed(last_hook, "sdmc:", hook_tid);
+                if (!hook_confirm) {
+                    hook_confirm = true;
+                    hook_status = inst ? "Press Y again to UNINSTALL the hook (delete the patch, restore TrophyNX's list)"
+                                       : "Press Y again to INSTALL the hook on the SD card";
+                } else {
+                    hook_confirm = false;
+                    std::string err;
+                    if (inst) {
+                        hook_status = hook::uninstall(last_hook, "sdmc:", hook_tid, err)
+                                          ? "Uninstalled. Restart the game to run it unpatched."
+                                          : "Uninstall failed: " + err;
+                    } else {
+                        hook_status = hook::install(last_hook, "sdmc:", hook_tid, hook_game, err)
+                                          ? "Installed. Restart the game (and TrophyNX's overlay/module reloads lists at boot)."
+                                          : "Install failed: " + err;
+                    }
+                    applog::write("hook: %s", hook_status.c_str());
+                }
+                refreshHookTab();
+                line_scroll = 0;
+                dirty = true;
+            }
+            if (kDown & HidNpadButton_B) {
+                state = ScreenState::GameList;
+                dirty = true;
+            } else if (!result_tabs.empty()) {
+                if (kDown & (HidNpadButton_R | HidNpadButton_ZR)) {
+                    result_tab = (result_tab + 1) % result_tabs.size();
+                    line_scroll = 0;
+                    dirty = true;
+                } else if (kDown & (HidNpadButton_L | HidNpadButton_ZL)) {
+                    result_tab = (result_tab + result_tabs.size() - 1) % result_tabs.size();
+                    line_scroll = 0;
+                    dirty = true;
+                }
+                const size_t n = result_tabs[result_tab].lines.size();
+                const size_t max_scroll = (n > ui::kResultVisibleRows) ? (n - ui::kResultVisibleRows) : 0;
+                if (press_up && line_scroll > 0) {
+                    --line_scroll;
+                    dirty = true;
+                } else if (press_down && line_scroll < max_scroll) {
+                    ++line_scroll;
+                    dirty = true;
+                } else if (kDown & (HidNpadButton_Right | HidNpadButton_StickLRight)) {
+                    line_scroll = std::min(max_scroll, line_scroll + ui::kResultVisibleRows);
+                    dirty = true;
+                } else if (kDown & (HidNpadButton_Left | HidNpadButton_StickLLeft)) {
+                    line_scroll = (line_scroll > ui::kResultVisibleRows) ? line_scroll - ui::kResultVisibleRows : 0;
+                    dirty = true;
+                }
+            }
+        } else if (state == ScreenState::ErrorView) {
+            if (kDown & HidNpadButton_B) {
+                state = ScreenState::GameList;
+                dirty = true;
+            }
+        }
+
+        if (dirty) {
+            switch (state) {
+                case ScreenState::GameList:
+                    ui::renderGameList(targets, selected_idx, list_scroll,
+                                       status_banner, keywords.size(), applet_mode);
+                    break;
+                case ScreenState::ScanResults:
+                    ui::renderResults(active_target, result_tabs, result_tab, line_scroll,
+                                      keywords.size(), applet_mode,
+                                      (hook_tab && result_tab == hook_tab && last_hook.ok)
+                                          ? (hook_confirm ? "\x1b[33m[Y]\x1b[0m Confirm  " : "\x1b[32m[Y]\x1b[0m Install/Uninstall  ")
+                                          : "");
+                    break;
+                case ScreenState::ErrorView:
+                    ui::renderError(active_target.display_name, last_error_stage,
+                                    last_error_msg, keywords.size(), applet_mode);
+                    break;
+            }
+            dirty = false;
+        }
+
+        // Wait for next frame cleanly (vsync / console frame pacing)
+        svcSleepThread(16'666'667ULL);
+    }
+
+    ui::exit();
+    return 0;
+}

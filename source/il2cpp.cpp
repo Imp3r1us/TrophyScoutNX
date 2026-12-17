@@ -1,0 +1,303 @@
+#include "il2cpp.h"
+
+#include <algorithm>
+#include <climits>
+#include <unordered_map>
+
+namespace il2cpp {
+
+namespace {
+
+// il2cpp's compressed signed integers (metadata v29+ constants).
+bool readCompressed(const std::vector<u8>& m, u64 at, s64& out) {
+    if (at >= m.size()) return false;
+    const u8 b = m[at];
+    u32 u;
+    if ((b & 0x80) == 0) {
+        u = b;
+    } else if ((b & 0xC0) == 0x80) {
+        if (at + 2 > m.size()) return false;
+        u = (static_cast<u32>(b & 0x3F) << 8) | m[at + 1];
+    } else if ((b & 0xE0) == 0xC0) {
+        if (at + 4 > m.size()) return false;
+        u = (static_cast<u32>(b & 0x1F) << 24) | (static_cast<u32>(m[at + 1]) << 16) | (m[at + 2] << 8) | m[at + 3];
+    } else if (b == 0xF0) {
+        if (at + 5 > m.size()) return false;
+        u = m[at + 1] | (m[at + 2] << 8) | (m[at + 3] << 16) | (static_cast<u32>(m[at + 4]) << 24);
+    } else if (b == 0xFE) {
+        u = 0xFFFFFFFEu;
+    } else if (b == 0xFF) {
+        u = 0xFFFFFFFFu;
+    } else {
+        return false;
+    }
+    if (u == 0xFFFFFFFFu) {
+        out = INT32_MIN;
+    } else {
+        const s64 v = u >> 1;
+        out = (u & 1) ? -(v + 1) : v;
+    }
+    return true;
+}
+
+struct TypeLayout {
+    u32 rec, byval, field_start, method_start, method_count, field_count, fld_rec, par_rec, par_type;
+    bool old_methods;   // v24.0 / 24.1: methods carry methodIndex instead of using tokens
+};
+
+} // namespace
+
+u32 Metadata::rd32(u64 at) const {
+    if (at + 4 > m_.size()) return 0;
+    return m_[at] | (m_[at + 1] << 8) | (m_[at + 2] << 16) | (static_cast<u32>(m_[at + 3]) << 24);
+}
+
+u16 Metadata::rd16(u64 at) const {
+    if (at + 2 > m_.size()) return 0;
+    return static_cast<u16>(m_[at] | (m_[at + 1] << 8));
+}
+
+std::string Metadata::str(u32 index) const {
+    if (index >= str_size_) return std::string();
+    const char* p = reinterpret_cast<const char*>(&m_[str_off_ + index]);
+    size_t n = 0;
+    while (index + n < str_size_ && p[n] && n < 1024) ++n;
+    return std::string(p, n);
+}
+
+bool Metadata::load(std::vector<u8> bytes, std::string& why) {
+    m_ = std::move(bytes);
+    if (m_.size() < 0x100 || rd32(0) != 0xFAB11BAFu) {
+        why = "not an il2cpp metadata file";
+        return false;
+    }
+    version_ = rd32(4);
+    if (version_ < 24 || version_ > 31) {
+        why = "metadata version " + std::to_string(version_) + " not supported";
+        return false;
+    }
+    auto table = [&](u32 at, u64& off, u64& size) {
+        off = rd32(at);
+        size = rd32(at + 4);
+        return off + size <= m_.size();
+    };
+    u64 meth_size, par_size, fld_size, td_size, img_size;
+    if (!table(24, str_off_, str_size_) || !table(48, meth_off_, meth_size) || !table(64, fdv_off_, fdv_size_) ||
+        !table(72, data_off_, data_size_) || !table(88, par_off_, par_size) || !table(96, fld_off_, fld_size) ||
+        !table(160, td_off_, td_size) || !table(168, img_off_, img_size)) {
+        why = "metadata tables out of range";
+        return false;
+    }
+
+    // Type definitions: the layout whose every record checks out.
+    static const TypeLayout kV27[] = {{88, 8, 32, 36, 64, 68, 12, 12, 8, false}};
+    static const TypeLayout kV24[] = {{104, 12, 48, 52, 80, 84, 16, 16, 12, true},    // 24.0
+                                      {100, 8, 44, 48, 76, 80, 12, 12, 8, true},      // 24.1
+                                      {92, 8, 36, 40, 68, 72, 12, 12, 8, false}};     // 24.2 - 24.5
+    const TypeLayout* first = version_ >= 27 ? kV27 : kV24;
+    const TypeLayout* last = version_ >= 27 ? kV27 + 1 : kV24 + 3;
+    const TypeLayout* lay = nullptr;
+    for (const TypeLayout* lp = first; lp != last; ++lp) {
+        const TypeLayout& l = *lp;
+        if (td_size == 0 || td_size % l.rec != 0 || fld_size % l.fld_rec != 0 || par_size % l.par_rec != 0) continue;
+        const u64 nf = fld_size / l.fld_rec;
+        bool ok = true;
+        for (u64 t = 0; t < td_size && ok; t += l.rec) {
+            const u64 td = td_off_ + t;
+            const s32 fs = rds32(td + l.field_start);
+            const u32 fc = rd16(td + l.field_count);
+            ok = rd32(td) < str_size_ && rd32(td + 4) < str_size_ &&
+                 (fs == -1 ? fc == 0 : fs >= 0 && static_cast<u64>(fs) + fc <= nf);
+        }
+        if (ok) {
+            lay = &l;
+            break;
+        }
+    }
+    if (!lay || fdv_size_ % 12 != 0) {
+        why = "unexpected record sizes for metadata v" + std::to_string(version_);
+        return false;
+    }
+    td_rec_ = lay->rec;
+    td_byval_ = lay->byval;
+    td_field_start_ = lay->field_start;
+    td_field_count_ = lay->field_count;
+    td_method_start_ = lay->method_start;
+    td_method_count_ = lay->method_count;
+    fld_rec_ = lay->fld_rec;
+    par_rec_ = lay->par_rec;
+    par_type_ = lay->par_type;
+    old_methods_ = lay->old_methods;
+    td_count_ = static_cast<size_t>(td_size / td_rec_);
+    fld_count_ = static_cast<size_t>(fld_size / fld_rec_);
+    par_count_ = static_cast<size_t>(par_size / par_rec_);
+
+    // Methods: {record, parameterStart, token, flags, parameterCount}. v31 added returnParameterToken.
+    struct MLayout {
+        u32 rec, pstart, token, flags, pcount;
+    };
+    static const MLayout kM240[] = {{56, 12, 44, 48, 54}};
+    static const MLayout kM241[] = {{52, 12, 40, 44, 50}};
+    static const MLayout kM31[] = {{36, 16, 24, 28, 34}, {32, 12, 20, 24, 30}};
+    static const MLayout kM[] = {{32, 12, 20, 24, 30}};
+    const MLayout* mfirst = lay->rec == 104 ? kM240 : lay->rec == 100 ? kM241 : version_ >= 31 ? kM31 : kM;
+    const size_t mcount = (version_ >= 31 && lay->rec == 88) ? 2 : 1;
+    for (const MLayout* mp = mfirst; mp != mfirst + mcount; ++mp) {
+        const MLayout& l = *mp;
+        if (meth_size == 0 || meth_size % l.rec != 0) continue;
+        bool ok = true;
+        for (u64 o = 0; o < meth_size && ok; o += l.rec) {
+            const u64 r = meth_off_ + o;
+            const s32 decl = rds32(r + 4);
+            const s32 ps = rds32(r + l.pstart);
+            const u32 pc = rd16(r + l.pcount);
+            ok = rd32(r) < str_size_ && decl >= 0 && static_cast<size_t>(decl) < td_count_ &&
+                 (pc == 0 || (ps >= 0 && static_cast<u64>(ps) + pc <= par_count_)) && (rd32(r + l.token) >> 24) == 0x06;
+        }
+        if (ok) {
+            m_rec_ = l.rec;
+            m_pstart_ = l.pstart;
+            m_token_ = l.token;
+            m_flags_ = l.flags;
+            m_pcount_ = l.pcount;
+            m_count_ = static_cast<size_t>(meth_size / l.rec);
+            methods_ok_ = true;
+            break;
+        }
+    }
+
+    // Images: 40 bytes from 24.1 on, 32 before.
+    for (u32 rec : {40u, 32u}) {
+        if (img_size == 0 || img_size % rec != 0) continue;
+        bool ok = true;
+        for (u64 o = 0; o < img_size && ok; o += rec) {
+            const std::string n = str(rd32(img_off_ + o));
+            ok = n.size() > 4 && n.compare(n.size() - 4, 4, ".dll") == 0;
+        }
+        if (ok) {
+            img_rec_ = rec;
+            img_count_ = static_cast<size_t>(img_size / rec);
+            break;
+        }
+    }
+    return true;
+}
+
+TypeDef Metadata::type(size_t i) const {
+    TypeDef t;
+    if (i >= td_count_) return t;
+    const u64 r = td_off_ + i * td_rec_;
+    t.name = str(rd32(r));
+    t.ns = str(rd32(r + 4));
+    t.byval_type = rds32(r + td_byval_);
+    t.field_start = rds32(r + td_field_start_);
+    t.field_count = rd16(r + td_field_count_);
+    t.method_start = rds32(r + td_method_start_);
+    t.method_count = rd16(r + td_method_count_);
+    return t;
+}
+
+MethodDef Metadata::method(size_t i) const {
+    MethodDef d;
+    if (!methods_ok_ || i >= m_count_) return d;
+    const u64 r = meth_off_ + i * m_rec_;
+    d.name = str(rd32(r));
+    d.declaring_type = rds32(r + 4);
+    d.param_start = rds32(r + m_pstart_);
+    d.param_count = rd16(r + m_pcount_);
+    d.token = rd32(r + m_token_);
+    d.flags = rd16(r + m_flags_);
+    return d;
+}
+
+ParamDef Metadata::param(size_t i) const {
+    ParamDef p;
+    if (i >= par_count_) return p;
+    const u64 r = par_off_ + i * par_rec_;
+    p.name = str(rd32(r));
+    p.type = rds32(r + par_type_);
+    return p;
+}
+
+ImageDef Metadata::image(size_t i) const {
+    ImageDef d;
+    if (i >= img_count_) return d;
+    const u64 r = img_off_ + i * img_rec_;
+    d.name = str(rd32(r));
+    d.type_start = rds32(r + 8);
+    d.type_count = rd32(r + 12);
+    return d;
+}
+
+std::string Metadata::imageOfType(s32 type_index) const {
+    for (size_t i = 0; i < img_count_; ++i) {
+        const ImageDef d = image(i);
+        if (type_index >= d.type_start && static_cast<u64>(type_index) < static_cast<u64>(d.type_start) + d.type_count) {
+            return d.name;
+        }
+    }
+    return std::string();
+}
+
+std::vector<Enum> Metadata::enums() const {
+    std::vector<Enum> out;
+    std::unordered_map<u32, u32> defaults;   // field index -> offset of its constant in the data blob
+    defaults.reserve(static_cast<size_t>(fdv_size_ / 12));
+    for (u64 i = 0; i < fdv_size_; i += 12) {
+        const s32 field = rds32(fdv_off_ + i);
+        const s32 data = rds32(fdv_off_ + i + 8);
+        if (field >= 0 && data >= 0) defaults[static_cast<u32>(field)] = static_cast<u32>(data);
+    }
+    auto fieldName = [&](u64 fi) { return str(rd32(fld_off_ + fi * fld_rec_)); };
+
+    for (size_t t = 0; t < td_count_; ++t) {
+        const TypeDef td = type(t);
+        if (td.field_start < 0 || td.field_count < 2 ||
+            static_cast<u64>(td.field_start) + td.field_count > fld_count_) {
+            continue;
+        }
+        if (fieldName(static_cast<u64>(td.field_start)) != "value__") continue;   // an enum's value field
+        Enum e;
+        e.type_index = static_cast<s32>(t);
+        e.name = td.name;
+        e.ns = td.ns;
+        std::vector<std::pair<std::string, u32>> raw;
+        for (u16 k = 1; k < td.field_count; ++k) {
+            const u32 fi = static_cast<u32>(td.field_start) + k;
+            const auto it = defaults.find(fi);
+            if (it == defaults.end() || it->second >= data_size_) continue;
+            raw.emplace_back(fieldName(fi), it->second);
+        }
+        // Width of raw values (v24-27): the smallest gap between members' data, 1 to 8 bytes.
+        u32 width = 4;
+        if (raw.size() >= 2) {
+            std::vector<u32> at;
+            for (const auto& r : raw) at.push_back(r.second);
+            std::sort(at.begin(), at.end());
+            u32 gap = 0xFFFFFFFFu;
+            for (size_t k = 1; k < at.size(); ++k) {
+                if (at[k] != at[k - 1]) gap = std::min(gap, at[k] - at[k - 1]);
+            }
+            if (gap == 1 || gap == 2 || gap == 8) width = gap;
+        }
+        for (const auto& r : raw) {
+            EnumMember mbr;
+            mbr.name = r.first;
+            const u64 at = data_off_ + r.second;
+            if (version_ >= 29) {
+                if (!readCompressed(m_, at, mbr.value)) continue;
+            } else {
+                if (at + width > m_.size()) continue;
+                s64 v = 0;
+                for (u32 b = 0; b < width; ++b) v |= static_cast<s64>(m_[at + b]) << (8 * b);
+                if (width < 8 && ((v >> (8 * width - 1)) & 1)) v -= (s64(1) << (8 * width));
+                mbr.value = v;
+            }
+            e.members.push_back(std::move(mbr));
+        }
+        if (!e.members.empty()) out.push_back(std::move(e));
+    }
+    return out;
+}
+
+} // namespace il2cpp
