@@ -46,7 +46,8 @@ struct Result {
 
     std::string build_id_full;          // hex of the significant bytes: the .ips file name
     std::string build_id;               // first 8 bytes: TrophyNX's "builds" key
-    std::string enum_name;
+    std::string enum_name;              // the enum hooked, or "names (System.String)"
+    bool by_name = false;               // string ids: achievement i = ids[i] (hash looked up in the cave)
     std::vector<Achievement> achievements;
     std::vector<Target> hooks;
     u64 counter = 0;                    // main offset of a u32 call counter (how often a hooked method ran)
@@ -54,8 +55,10 @@ struct Result {
     std::vector<u8> ips;                // IPS32 patch
 };
 
-// main_nso: main as an NSO file (work/<id>/main_copy.nso). metadata: global-metadata.dat.
-Result make(const std::string& main_nso, const std::vector<u8>& metadata);
+// main_nso: main as an NSO file (work/<id>/main_copy.nso). metadata: global-metadata.dat. string_ids: the
+// achievements' names (PC list ids first, then ids found in the game), for games that unlock by name.
+Result make(const std::string& main_nso, const std::vector<u8>& metadata,
+            const std::vector<std::string>& string_ids = std::vector<std::string>());
 
 // TrophyNX game list with one "memory" achievement per enum member.
 std::string trophyList(const Result& r, const std::string& title_id, const std::string& game_name);
@@ -74,6 +77,9 @@ bool uninstall(const Result& r, const std::string& root, const std::string& titl
 
 // Exposed for the tests.
 std::vector<u32> caveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, u32 limit, u32 displaced, u64 back);
+std::vector<u32> stringCaveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, const std::vector<u32>& table,
+                                u32 displaced, u64 back);
+u32 stringHash(const std::string& utf8);
 bool pcRelative(u32 instruction);
 
 } // namespace hook

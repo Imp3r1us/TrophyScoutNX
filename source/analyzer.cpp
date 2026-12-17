@@ -522,7 +522,11 @@ void guessReader(Analysis& a) {
 
 bool isAchievementEnumName(const std::string& type_name) {
     const std::string l = lower(type_name);
-    if (!hasAchievementToken(l)) return false;
+    // Short forms: AchType, AchId, EAchType, TrophyType (the word "Ach" followed by a capital).
+    const size_t ach = type_name.find("Ach");
+    const bool short_form = ach != std::string::npos && (ach == 0 || type_name[ach - 1] == 'E' || type_name[ach - 1] == '.') &&
+                            ach + 3 < type_name.size() && type_name[ach + 3] >= 'A' && type_name[ach + 3] <= 'Z';
+    if (!hasAchievementToken(l) && !short_form) return false;
     // settings and states around achievements, not a list of them: BossAchievementDelayValue, EAchievementStatus
     const char* not_lists[] = {"delay", "value", "status", "state", "result", "error", "platform", "mode", "sort",
                                "filter", "flags", "option", "setting", "popup", "notification"};

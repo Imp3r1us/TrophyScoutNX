@@ -28,6 +28,23 @@ int runHookTests() {
     const std::vector<u32> st = hook::caveCode(0x2AE9170, 0x4790A70, 0x4790A74, 0, 19, 0xA9BD7BFD, 0x1A37EF4);
     HCHECK(st[5] == 0x71004C1F && st[7] == 0x53037C0A && st[10] == 0x1200080C);
 
+    // String ids (Blasphemous' GrantAchievement): words as objdump decoded them.
+    HCHECK(hook::stringHash("AC01") == 0x6288F712u);
+    HCHECK(hook::stringHash("\xC3\xA9") == ((0x811C9DC5u ^ 0xE9u) * 0x01000193u));   // U+00E9 is one UTF-16 unit
+    const std::vector<u32> sc = hook::stringCaveCode(0x31CC830, 0x5450D60, 0x5450D68, 1, {0x6288F712u, 0x6188F57Fu},
+                                                     0xAA1F03E1, 0x261C24);
+    const std::vector<u32> want_s = {0x90011429, 0x91358129, 0xB940012A, 0x1100054A, 0xB900012A, 0xB40003E1, 0xB940102A,
+                                     0x9100502B, 0x5293B8AC, 0x72B0238C, 0x5280326D, 0x72A0200D, 0x340000CA, 0x7840256E,
+                                     0x4A0E018C, 0x1B0D7D8C, 0x5100054A, 0x17FFFFFB, 0xB900052C, 0x1000026B, 0x5280000A,
+                                     0x7100095F, 0x540001C2, 0xB86A596E, 0x6B0C01DF, 0x54000060, 0x1100054A, 0x17FFFFFA,
+                                     0x53037D4D, 0x8B0D0129, 0x3940212E, 0x1200094F, 0x5280002D, 0x1ACF21AD, 0x2A0D01CE,
+                                     0x3900212E, 0xAA1F03E1, 0x174254D8, 0x6288F712, 0x6188F57F};
+    HCHECK(sc.size() == want_s.size());
+    for (size_t i = 0; i < sc.size() && i < want_s.size(); ++i) {
+        if (sc[i] != want_s[i]) std::printf("  string cave word %zu: %08X, want %08X\n", i, sc[i], want_s[i]);
+        HCHECK(sc[i] == want_s[i]);
+    }
+
     HCHECK(!hook::pcRelative(0xA9BD7BFD));   // stp x29, x30, [sp, #-48]!
     HCHECK(!hook::pcRelative(0xD10083FF));   // sub sp, sp, #0x20
     HCHECK(hook::pcRelative(0x90000009));    // adrp x9, .

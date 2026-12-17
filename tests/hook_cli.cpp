@@ -19,14 +19,20 @@ int main(int argc, char** argv) {
     u8 buf[65536];
     for (size_t n; (n = std::fread(buf, 1, sizeof(buf), fp)) > 0;) m.insert(m.end(), buf, buf + n);
     std::fclose(fp);
-    hook::Result r = hook::make(argv[1], m);
-    if (r.ok && argc > 6) {
-        reflist::List l;
+    reflist::List l;
+    std::vector<std::string> ids;
+    if (argc > 6) {
         std::string why;
         if (!reflist::load(argv[6], l, why)) {
             std::printf("%s\n", why.c_str());
             return 1;
         }
+        for (const auto& e : l.entries) {
+            if (!e.id.empty()) ids.push_back(e.id);
+        }
+    }
+    hook::Result r = hook::make(argv[1], m, ids);
+    if (r.ok && argc > 6) {
         Analysis a;
         AchievementEnum e;
         e.name = r.enum_name;
@@ -34,14 +40,18 @@ int main(int argc, char** argv) {
         a.achievement_enums.push_back(e);
         std::printf("%s: %zu of %zu matched\n", l.source.c_str(), reflist::apply(l, a), l.entries.size());
         for (auto& x : r.achievements) {
-            if (const RefAchievement* ref = analyzer::referenceFor(a, x.name)) {
+            const RefAchievement* ref = nullptr;
+            for (const auto& y : a.reference) {
+                if (r.by_name && y.id == x.name) ref = &y;
+            }
+            if (!ref) ref = analyzer::referenceFor(a, x.name);
+            if (ref) {
                 x.display = ref->name;
                 x.desc = ref->desc;
                 x.hidden = ref->hidden;
-                std::printf("  %-22s = %s (%s)\n", x.name.c_str(), ref->name.c_str(), ref->how.c_str());
-            } else {
-                std::printf("  %-22s : not in the list\n", x.name.c_str());
             }
+            std::printf("  %4lld %-24s %s\n", static_cast<long long>(x.value), x.name.c_str(),
+                        ref ? (ref->name + " (" + ref->how + ")").c_str() : ": not in the list");
         }
     }
     for (const auto& l : r.log) std::printf("%s\n", l.c_str());

@@ -68,6 +68,10 @@ int main(int argc, char** argv) {
     CHECK(analyzer::looksLikeAchievementId("ACHIEVEMENT_HERO_OF_LEGEND"));
     CHECK(analyzer::looksLikeAchievementId("ACH_12"));
     CHECK(analyzer::isAchievementEnumName("TrophyId"));
+    CHECK(analyzer::isAchievementEnumName("AchType"));
+    CHECK(analyzer::isAchievementEnumName("EAchId"));
+    CHECK(!analyzer::isAchievementEnumName("Achilles"));
+    CHECK(!analyzer::isAchievementEnumName("CoachType"));
     CHECK(analyzer::isAchievementEnumName("EAchievementType"));
     CHECK(!analyzer::isAchievementEnumName("Apostrophe"));
     CHECK(!analyzer::isAchievementEnumName("BossAchievementDelayValue"));

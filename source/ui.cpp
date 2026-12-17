@@ -414,12 +414,18 @@ ResultTab buildHookTab(const hook::Result* r, const std::string& why, const std:
     }
     L.push_back(fmt("Memory   : bits at main+%llX, call counter (u32) at main+%llX",
                     static_cast<unsigned long long>(r->bits), static_cast<unsigned long long>(r->counter)));
+    if (r->by_name) {
+        L.push_back(fmt("By name  : the game passes names; hash of the last one at main+%llX",
+                        static_cast<unsigned long long>(r->counter + 4)));
+    }
     L.push_back("");
     addWrapped(L, "Install writes atmosphere/exefs_patches/TrophyScout_<id>/" + r->build_id_full +
                       ".ips and switch/TrophyNX/games/<id>.json (it replaces TrophyNX's list for this game; "
                       "an existing one is kept as .json.bak). Restart the game after. TrophyNX needs "
                       "Atmosphere's cheats on to read the bits. Only unlocks from then on are seen.", 0);
     addWrapped(L, "Package (README + same files, for a PC): " + package_dir, 0);
+    addWrapped(L, "If TrophyNX already reads this game's save, keep its list: it sees past progress, the hook only "
+                  "sees unlocks from now on. Hooks are for games whose save TrophyNX can't read (COCOON).", 0);
     L.push_back("");
     L.push_back(fmt("%zu achievements:", r->achievements.size()));
     for (const auto& a : r->achievements) {

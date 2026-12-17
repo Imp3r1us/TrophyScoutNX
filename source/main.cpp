@@ -327,10 +327,21 @@ int main(int argc, char* argv[]) {
                         u8 buf[65536];
                         for (size_t n; (n = std::fread(buf, 1, sizeof(buf), mf)) > 0;) metadata.insert(metadata.end(), buf, buf + n);
                         std::fclose(mf);
-                        last_hook = hook::make(work_nso, metadata);
+                        // Names for games that unlock by name: the PC list's ids first, then ids found in the game.
+                        std::vector<std::string> ids;
+                        for (const auto& r : last_analysis.reference) {
+                            if (!r.id.empty()) ids.push_back(r.id);
+                        }
+                        for (const auto& s : last_analysis.achievement_ids) ids.push_back(s.text);
+                        last_hook = hook::make(work_nso, metadata, ids);
                         hook_tried = true;
                         for (auto& ach : last_hook.achievements) {
-                            if (const RefAchievement* r = analyzer::referenceFor(last_analysis, ach.name)) {
+                            const RefAchievement* r = nullptr;
+                            for (const auto& x : last_analysis.reference) {
+                                if (last_hook.by_name && x.id == ach.name) r = &x;
+                            }
+                            if (!r) r = analyzer::referenceFor(last_analysis, ach.name);
+                            if (r) {
                                 ach.display = r->name;
                                 ach.desc = r->desc;
                                 ach.hidden = r->hidden;

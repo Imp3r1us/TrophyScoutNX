@@ -110,8 +110,25 @@ The **Hook** tab shows what was found. Press **Y twice** to install (or uninstal
 list there is kept as `.json.bak` and put back on uninstall). Restart the game afterwards. The same files
 plus a README are always written to `switch/TrophyScout/hooks/<id>/`.
 
+**By name.** Many PC ports unlock with the achievement's name instead (`GrantAchievement("AC01")`,
+`AwardAchievement("PROTECTED")`). Then the hook hashes the name it receives (FNV-1a of the UTF-16 string),
+looks it up in a table of the known names (the PC list's ids, then ids found in the game) and sets that
+name's bit. A name not in the table sets nothing; the last hash seen is kept after the call counter, to
+find a missing one. Without a PC list the names are only the ids found in the game, so add one.
+
+Unity 2017-2018 games (metadata v23 / v24.0 / v24.1) keep every method in one table; it's found too.
+
+Tested on the PC with the copied files (not yet in-game): COCOON (enum, 18), BALL x PIT (`AchMgr.Earn(AchType)`,
+64), Hollow Knight (by name: `SwitchPlatform.PushAchievementUnlock` and two award methods, 63 names),
+Blasphemous (by name: `GrantAchievement`, 45 names; its progress achievements go through another method).
+
+**When not to install one:** installing replaces TrophyNX's list for the game. If TrophyNX already reads the
+game's save (its own list for Hollow Knight, Blasphemous and BALL x PIT does), keep that list: it counts past
+progress, while a hook only sees unlocks made after it's installed. Hooks are for games whose save TrophyNX
+can't read, like COCOON.
+
 Limits: only unlocks after the patch is installed are seen; a game update changes the build, so make the
-hook again; metadata older than v24.2 (Unity 2018 and older) isn't supported; methods that start with a
+hook again; methods that start with a
 PC-relative instruction are skipped. The enum names are only a draft: rename them in the list.
 
 On a PC: `sh tests/hook_games.sh` makes the hooks for every `switch-output/work/<id>/` that has

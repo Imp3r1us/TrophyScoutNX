@@ -72,7 +72,7 @@ bool Metadata::load(std::vector<u8> bytes, std::string& why) {
         return false;
     }
     version_ = rd32(4);
-    if (version_ < 24 || version_ > 31) {
+    if (version_ < 23 || version_ > 31) {
         why = "metadata version " + std::to_string(version_) + " not supported";
         return false;
     }
@@ -84,7 +84,7 @@ bool Metadata::load(std::vector<u8> bytes, std::string& why) {
     u64 meth_size, par_size, fld_size, td_size, img_size;
     if (!table(24, str_off_, str_size_) || !table(48, meth_off_, meth_size) || !table(64, fdv_off_, fdv_size_) ||
         !table(72, data_off_, data_size_) || !table(88, par_off_, par_size) || !table(96, fld_off_, fld_size) ||
-        !table(160, td_off_, td_size) || !table(168, img_off_, img_size)) {
+        !table(160, td_off_, td_size) || !table(version_ == 23 ? 176 : 168, img_off_, img_size)) {
         why = "metadata tables out of range";
         return false;
     }
@@ -94,7 +94,7 @@ bool Metadata::load(std::vector<u8> bytes, std::string& why) {
     static const TypeLayout kV24[] = {{104, 12, 48, 52, 80, 84, 16, 16, 12, true},    // 24.0
                                       {100, 8, 44, 48, 76, 80, 12, 12, 8, true},      // 24.1
                                       {92, 8, 36, 40, 68, 72, 12, 12, 8, false}};     // 24.2 - 24.5
-    const TypeLayout* first = version_ >= 27 ? kV27 : kV24;
+    const TypeLayout* first = version_ >= 27 ? kV27 : kV24;   // v23 has v24.0's records
     const TypeLayout* last = version_ >= 27 ? kV27 + 1 : kV24 + 3;
     const TypeLayout* lay = nullptr;
     for (const TypeLayout* lp = first; lp != last; ++lp) {
@@ -134,13 +134,13 @@ bool Metadata::load(std::vector<u8> bytes, std::string& why) {
 
     // Methods: {record, parameterStart, token, flags, parameterCount}. v31 added returnParameterToken.
     struct MLayout {
-        u32 rec, pstart, token, flags, pcount;
+        u32 rec, pstart, token, flags, pcount, index;
     };
-    static const MLayout kM240[] = {{56, 12, 44, 48, 54}};
-    static const MLayout kM241[] = {{52, 12, 40, 44, 50}};
-    static const MLayout kM31[] = {{36, 16, 24, 28, 34}, {32, 12, 20, 24, 30}};
-    static const MLayout kM[] = {{32, 12, 20, 24, 30}};
-    const MLayout* mfirst = lay->rec == 104 ? kM240 : lay->rec == 100 ? kM241 : version_ >= 31 ? kM31 : kM;
+    static const MLayout kM240[] = {{56, 12, 44, 48, 54, 24}};   // v23 too
+    static const MLayout kM241[] = {{52, 12, 40, 44, 50, 20}};
+    static const MLayout kM31[] = {{36, 16, 24, 28, 34, 0}, {32, 12, 20, 24, 30, 0}};
+    static const MLayout kM[] = {{32, 12, 20, 24, 30, 0}};
+    const MLayout* mfirst = lay->rec >= 104 ? kM240 : lay->rec == 100 ? kM241 : version_ >= 31 ? kM31 : kM;
     const size_t mcount = (version_ >= 31 && lay->rec == 88) ? 2 : 1;
     for (const MLayout* mp = mfirst; mp != mfirst + mcount; ++mp) {
         const MLayout& l = *mp;
@@ -160,19 +160,20 @@ bool Metadata::load(std::vector<u8> bytes, std::string& why) {
             m_token_ = l.token;
             m_flags_ = l.flags;
             m_pcount_ = l.pcount;
+            m_index_ = l.index;
             m_count_ = static_cast<size_t>(meth_size / l.rec);
             methods_ok_ = true;
             break;
         }
     }
 
-    // Images: 40 bytes from 24.1 on, 32 before.
-    for (u32 rec : {40u, 32u}) {
+    // Images: 40 bytes from 24.1 on, 32 in 24.0, 24 in 23.
+    for (u32 rec : {40u, 32u, 24u}) {
         if (img_size == 0 || img_size % rec != 0) continue;
         bool ok = true;
         for (u64 o = 0; o < img_size && ok; o += rec) {
             const std::string n = str(rd32(img_off_ + o));
-            ok = n.size() > 4 && n.compare(n.size() - 4, 4, ".dll") == 0;
+            ok = (n.size() > 4 && n.compare(n.size() - 4, 4, ".dll") == 0) || n == "__Generated";   // v31 adds __Generated
         }
         if (ok) {
             img_rec_ = rec;
@@ -207,6 +208,7 @@ MethodDef Metadata::method(size_t i) const {
     d.param_count = rd16(r + m_pcount_);
     d.token = rd32(r + m_token_);
     d.flags = rd16(r + m_flags_);
+    if (old_methods_) d.method_index = rds32(r + m_index_);
     return d;
 }
 

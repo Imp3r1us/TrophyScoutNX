@@ -1,6 +1,6 @@
 #pragma once
 
-// Unity il2cpp global-metadata.dat (versions 24-31), read on demand: types, methods, parameters, fields with
+// Unity il2cpp global-metadata.dat (versions 23-31), read on demand: types, methods, parameters, fields with
 // their constant values, images. Record layouts changed across versions (and v24 came in three without saying
 // which): the layout whose every record checks out is used.
 #include "types.h"
@@ -27,6 +27,7 @@ struct MethodDef {
     u16 param_count = 0;
     u32 token = 0;           // 0x06xxxxxx: its row (xxxxxx) indexes its image's method pointer table (v24.2+)
     u16 flags = 0;           // 0x10 static, 0x400 abstract
+    s32 method_index = -1;   // v23 - v24.1: row in the binary's single method pointer table (-1: no code)
 };
 
 struct ParamDef {
@@ -58,6 +59,8 @@ public:
     u32 version() const { return version_; }
     // Method pointers are found by token from v24.2 on (per-image tables); older files use other tables.
     bool tokensUsable() const { return methods_ok_ && !old_methods_; }
+    // v23 - v24.1: methods carry a methodIndex into one table of the whole program (Il2CppCodeRegistration).
+    bool methodIndexUsable() const { return methods_ok_ && old_methods_; }
 
     size_t typeCount() const { return td_count_; }
     size_t methodCount() const { return m_count_; }
@@ -87,7 +90,7 @@ private:
     // layouts
     u32 td_rec_ = 0, td_byval_ = 0, td_field_start_ = 0, td_field_count_ = 0, td_method_start_ = 0, td_method_count_ = 0;
     u32 fld_rec_ = 0, par_rec_ = 0, par_type_ = 0, img_rec_ = 0;
-    u32 m_rec_ = 0, m_pstart_ = 0, m_token_ = 0, m_flags_ = 0, m_pcount_ = 0;
+    u32 m_rec_ = 0, m_pstart_ = 0, m_token_ = 0, m_flags_ = 0, m_pcount_ = 0, m_index_ = 0;
     bool methods_ok_ = false, old_methods_ = false;
 };
 

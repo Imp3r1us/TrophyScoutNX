@@ -175,6 +175,35 @@ bool findModule(const Image& img, const std::string& image_name, Module& out) {
     return false;
 }
 
+// v23 - v24.1: Il2CppCodeRegistration {u32 methodPointersCount; Il2CppMethodPointer* methodPointers; ...}, found by
+// its count (at least one more than the largest methodIndex: generic methods come after) followed by a pointer
+// to that many code pointers. The smallest such table wins.
+bool findGlobalTable(const Image& img, u32 needed, Module& out) {
+    if (needed == 0) return false;
+    out.count = 0;
+    for (const auto& rel : img.relative) {
+        const u64 slot = rel.first, ptrs = rel.second;
+        if (slot < 8) continue;
+        const u64 count = img.rd64(slot - 8);
+        if (count < needed || count > needed * 2ull || (out.count && count >= out.count) || ptrs < img.ro_off ||
+            ptrs + count * 8 > img.mem.size()) {
+            continue;
+        }
+        size_t code = 0, zero = 0;
+        const u32 probe = static_cast<u32>(std::min<u64>(count, 64));
+        for (u32 k = 0; k < probe; ++k) {
+            const u64 p = img.rd64(ptrs + k * 8ull);
+            if (p == 0) ++zero;
+            else if (p >= img.text_off && p < img.text_off + img.text_size) ++code;
+        }
+        if (code + zero == probe && code > probe / 2) {
+            out.pointers = ptrs;
+            out.count = static_cast<u32>(count);
+        }
+    }
+    return out.count != 0;
+}
+
 std::string lower(std::string s) {
     for (char& c : s) {
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
@@ -191,18 +220,39 @@ bool unlockingName(const std::string& method, const std::string& type, std::stri
         reason = "compiler-generated";
         return false;
     }
-    const char* verbs[] = {"unlock", "award", "trigger", "grant", "give", "complete", "earn", "achieve", "report"};
-    bool verb = false;
+    // SetAchievement("ACH_X") is how Steam-style ports unlock; other Set... methods are setters.
+    const bool set_ach = l.rfind("setachiev", 0) == 0 || l.rfind("settroph", 0) == 0;
+    const char* verbs[] = {"unlock", "award", "trigger", "grant", "give", "complete", "earn", "report", "push", "post",
+                           "submit"};
+    bool verb = set_ach;
     for (const char* v : verbs) verb |= contains(l, v);
     if (!verb) {
         reason = "name doesn't unlock";
         return false;
     }
-    const char* not_prefix[] = {"get", "is", "has", "can", "set", "show", "display", "reset", "clear", "load", "save",
-                                "remove", "lock", "revoke", "check", "try", "find"};
+    const char* not_prefix[] = {"get", "is", "has", "can", "show", "display", "load", "save", "try", "find", "was"};
     for (const char* p : not_prefix) {
-        if (l.rfind(p, 0) == 0 && !(std::strcmp(p, "lock") == 0 && l.rfind("lockach", 0) == 0)) {
+        if (l.rfind(p, 0) == 0) {
             reason = std::string("starts with ") + p;
+            return false;
+        }
+    }
+    if (!set_ach && l.rfind("set", 0) == 0) {
+        reason = "a setter";
+        return false;
+    }
+    // queries, resets and progress, wherever the word is: AchievementWasAwarded, DebugResetAchievement...
+    const char* not_words[] = {"reset", "clear", "debug", "exist", "was", "check", "remove", "revoke", "progress",
+                               "query", "cheat", "test", "delete", "erase"};
+    for (const char* w : not_words) {
+        if (contains(l, w)) {
+            reason = std::string("not an unlock (") + w + ")";
+            return false;
+        }
+    }
+    for (size_t at = l.find("lock"); at != std::string::npos; at = l.find("lock", at + 1)) {
+        if (at < 2 || l.compare(at - 2, 2, "un") != 0) {
+            reason = "locks";
             return false;
         }
     }
@@ -308,7 +358,95 @@ std::vector<u32> caveCode(u64 cave, u64 counter, u64 bits, u32 a, u32 limit, u32
     return c;
 }
 
-Result make(const std::string& main_nso, const std::vector<u8>& metadata) {
+// FNV-1a over the UTF-16 code units of an id, as the string cave computes it from a System.String.
+u32 stringHash(const std::string& utf8) {
+    u32 h = 0x811C9DC5u;
+    for (size_t i = 0; i < utf8.size();) {
+        const unsigned char c = static_cast<unsigned char>(utf8[i]);
+        u32 cp = c, n = 1;
+        if (c >= 0xF0 && i + 3 < utf8.size()) cp = ((c & 7u) << 18) | ((utf8[i + 1] & 0x3Fu) << 12) | ((utf8[i + 2] & 0x3Fu) << 6) | (utf8[i + 3] & 0x3Fu), n = 4;
+        else if (c >= 0xE0 && i + 2 < utf8.size()) cp = ((c & 15u) << 12) | ((utf8[i + 1] & 0x3Fu) << 6) | (utf8[i + 2] & 0x3Fu), n = 3;
+        else if (c >= 0xC0 && i + 1 < utf8.size()) cp = ((c & 31u) << 6) | (utf8[i + 1] & 0x3Fu), n = 2;
+        i += n;
+        auto unit = [&](u32 u) { h = (h ^ u) * 0x01000193u; };
+        if (cp >= 0x10000) {
+            cp -= 0x10000;
+            unit(0xD800 + (cp >> 10));
+            unit(0xDC00 + (cp & 0x3FF));
+        } else {
+            unit(cp);
+        }
+    }
+    return h;
+}
+
+// String ids: x<a> is a System.String* (length at +0x10, UTF-16 at +0x14). Its hash is looked up in the table
+// that follows the code; found at index i -> bit i. The last hash seen is kept at counter + 4 (to debug ids).
+std::vector<u32> stringCaveCode(u64 cave, u64 counter, u64 bits, u32 a, const std::vector<u32>& table, u32 displaced,
+                                u64 back) {
+    std::vector<u32> c;
+    const s64 page = static_cast<s64>((counter & ~0xFFFull) - (cave & ~0xFFFull)) >> 12;
+    const u32 immlo = static_cast<u32>(page) & 3, immhi = (static_cast<u32>(page) >> 2) & 0x7FFFF;
+    const u32 bits_off = static_cast<u32>(bits - counter);   // 8
+    auto at = [&]() { return static_cast<s64>(c.size()); };
+    auto imm19 = [](s64 words) { return (static_cast<u32>(words) & 0x7FFFF) << 5; };
+    c.push_back(0x90000000u | (immlo << 29) | (immhi << 5) | 9);                          // adrp x9, counter
+    c.push_back(0x91000000u | (static_cast<u32>(counter & 0xFFF) << 10) | (9 << 5) | 9);  // add  x9, x9, :lo12:counter
+    c.push_back(0xB9400000u | (9 << 5) | 10);                                            // ldr  w10, [x9]
+    c.push_back(0x11000400u | (10 << 5) | 10);                                           // add  w10, w10, #1
+    c.push_back(0xB9000000u | (9 << 5) | 10);                                            // str  w10, [x9]
+    const s64 cbz_null = at();
+    c.push_back(0);                                                                      // cbz  xA, done
+    c.push_back(0xB9400000u | (4 << 10) | (a << 5) | 10);                                // ldr  w10, [xA, #0x10]
+    c.push_back(0x91000000u | (0x14 << 10) | (a << 5) | 11);                             // add  x11, xA, #0x14
+    c.push_back(0x52800000u | (0x9DC5 << 5) | 12);                                      // mov  w12, #0x9dc5
+    c.push_back(0x72A00000u | (0x811C << 5) | 12);                                      // movk w12, #0x811c, lsl #16
+    c.push_back(0x52800000u | (0x0193 << 5) | 13);                                      // mov  w13, #0x193
+    c.push_back(0x72A00000u | (0x0100 << 5) | 13);                                      // movk w13, #0x100, lsl #16
+    const s64 loop = at();
+    c.push_back(0);                                                                      // loop: cbz w10, hashed
+    c.push_back(0x78400400u | (2 << 12) | (11 << 5) | 14);                               // ldrh w14, [x11], #2
+    c.push_back(0x4A000000u | (14 << 16) | (12 << 5) | 12);                              // eor  w12, w12, w14
+    c.push_back(0x1B000000u | (13 << 16) | (31 << 10) | (12 << 5) | 12);                 // mul  w12, w12, w13
+    c.push_back(0x51000400u | (10 << 5) | 10);                                           // sub  w10, w10, #1
+    c.push_back(0x14000000u | (static_cast<u32>(loop - at()) & 0x3FFFFFFu));             // b    loop
+    const s64 hashed = at();
+    c[static_cast<size_t>(loop)] = 0x34000000u | imm19(hashed - loop) | 10;
+    c.push_back(0xB9000000u | (1 << 10) | (9 << 5) | 12);                                // str  w12, [x9, #4]
+    const s64 adr = at();
+    c.push_back(0);                                                                      // adr  x11, table
+    c.push_back(0x52800000u | 10);                                                       // mov  w10, #0
+    const s64 find = at();
+    c.push_back(0x71000000u | (static_cast<u32>(table.size()) << 10) | (10 << 5) | 31);  // find: cmp w10, #N
+    const s64 bhs = at();
+    c.push_back(0);                                                                      // b.hs done
+    c.push_back(0xB8605800u | (10 << 16) | (11 << 5) | 14);                              // ldr  w14, [x11, w10, uxtw #2]
+    c.push_back(0x6B000000u | (12 << 16) | (14 << 5) | 31);                              // cmp  w14, w12
+    c.push_back(0x54000000u | imm19(3));                                                 // b.eq found
+    c.push_back(0x11000400u | (10 << 5) | 10);                                           // add  w10, w10, #1
+    c.push_back(0x14000000u | (static_cast<u32>(find - at()) & 0x3FFFFFFu));             // b    find
+    c.push_back(0x53037C00u | (10 << 5) | 13);                                           // found: lsr w13, w10, #3
+    c.push_back(0x8B000000u | (13 << 16) | (9 << 5) | 9);                                // add  x9, x9, x13
+    c.push_back(0x39400000u | (bits_off << 10) | (9 << 5) | 14);                         // ldrb w14, [x9, #8]
+    c.push_back(0x12000800u | (10 << 5) | 15);                                           // and  w15, w10, #7
+    c.push_back(0x52800000u | (1 << 5) | 13);                                            // mov  w13, #1
+    c.push_back(0x1AC02000u | (15 << 16) | (13 << 5) | 13);                              // lsl  w13, w13, w15
+    c.push_back(0x2A000000u | (13 << 16) | (14 << 5) | 14);                              // orr  w14, w14, w13
+    c.push_back(0x39000000u | (bits_off << 10) | (9 << 5) | 14);                         // strb w14, [x9, #8]
+    const s64 done = at();
+    c[static_cast<size_t>(cbz_null)] = 0xB4000000u | imm19(done - cbz_null) | a;
+    c[static_cast<size_t>(bhs)] = 0x54000002u | imm19(done - bhs);
+    c.push_back(displaced);                                                              // done: the moved instruction
+    c.push_back(0x14000000u | (static_cast<u32>((static_cast<s64>(back) - static_cast<s64>(cave + c.size() * 4)) / 4) & 0x3FFFFFFu));
+    if (c.size() % 2) c.push_back(0xD503201Fu);                                          // nop: table 8-aligned
+    const s64 table_at = at();
+    const s64 off = (table_at - adr) * 4;
+    c[static_cast<size_t>(adr)] = 0x10000000u | ((static_cast<u32>(off) & 3) << 29) | (((static_cast<u32>(off) >> 2) & 0x7FFFF) << 5) | 11;
+    for (u32 h : table) c.push_back(h);
+    return c;
+}
+
+Result make(const std::string& main_nso, const std::vector<u8>& metadata, const std::vector<std::string>& string_ids) {
     Result r;
     Image img;
     if (!loadImage(main_nso, img, r.why)) return r;
@@ -327,11 +465,68 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata) {
 
     il2cpp::Metadata md;
     if (!md.load(metadata, r.why)) return r;
-    if (!md.tokensUsable()) {
-        r.why = "metadata v" + std::to_string(md.version()) +
-                " (Unity 2018 or older) keeps method addresses in another table: not supported yet";
+    if (!md.tokensUsable() && !md.methodIndexUsable()) {
+        r.why = "metadata v" + std::to_string(md.version()) + ": its methods couldn't be read";
         return r;
     }
+
+    // Where a method's code is: v24.2+ per image (CodeGenModule, row = token), before one table for all.
+    Module global;
+    if (md.methodIndexUsable()) {
+        s32 top = -1;
+        for (size_t i = 0; i < md.methodCount(); ++i) top = std::max(top, md.method(i).method_index);
+        if (!findGlobalTable(img, static_cast<u32>(top + 1), global)) {
+            r.why = "metadata v" + std::to_string(md.version()) + ": the method pointer table (" +
+                    std::to_string(top + 1) + " methods) wasn't found in main";
+            return r;
+        }
+        r.log.push_back("method pointers: one table of " + std::to_string(global.count) + " at main+" + hexOf(global.pointers));
+    }
+    std::vector<std::pair<std::string, Module>> modules;
+    // 0 = no code; out-of-range / shared code give a reason.
+    auto codeOf = [&](const il2cpp::MethodDef& m, std::string& reason) -> u64 {
+        Module mod;
+        u64 slot;
+        if (md.methodIndexUsable()) {
+            if (m.method_index < 0 || static_cast<u32>(m.method_index) >= global.count) {
+                reason = "no code on Switch";
+                return 0;
+            }
+            mod = global;
+            slot = static_cast<u32>(m.method_index);
+        } else {
+            const std::string image = md.imageOfType(m.declaring_type);
+            auto it = std::find_if(modules.begin(), modules.end(), [&](const auto& p) { return p.first == image; });
+            if (it != modules.end()) {
+                mod = it->second;
+            } else {
+                findModule(img, image, mod);
+                modules.emplace_back(image, mod);
+            }
+            const u32 row = m.token & 0xFFFFFF;
+            if (mod.count == 0 || row == 0 || row > mod.count) {
+                reason = "no method table for " + image;
+                return 0;
+            }
+            slot = row - 1;
+        }
+        const u64 addr = img.rd64(mod.pointers + slot * 8);
+        if (addr == 0 || addr < img.text_off || addr >= img.text_off + img.text_size) {
+            reason = "no code on Switch";
+            return 0;
+        }
+        size_t shared = 0;
+        for (u32 k = 0; k < mod.count; ++k) shared += img.rd64(mod.pointers + k * 8ull) == addr;
+        if (shared > 1) {
+            reason = "its code is shared with other methods";
+            return 0;
+        }
+        if (pcRelative(img.rd32(addr))) {
+            reason = "starts with a PC-relative instruction";
+            return 0;
+        }
+        return addr;
+    };
 
     // Free space: code after .text (up to .rodata), the counter + bit array after .bss (up to the page end).
     const u64 cave_start = (img.text_off + img.text_size + 15) & ~15ull;
@@ -343,10 +538,18 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata) {
         Target t;
         int rank = 0;
     };
+    // The platform layer first (the last call before the console's own service), then plain unlock verbs.
+    auto rankOf = [](const std::string& name, const std::string& owner) {
+        const std::string l = lower(name);
+        const int platform = contains(lower(owner), "platform") ? 4 : 0;
+        return platform + (contains(l, "unlock") || contains(l, "trigger") || contains(l, "award") || contains(l, "grant") ? 2 : 1) +
+               (contains(l, "achiev") || contains(l, "troph") ? 1 : 0);
+    };
     std::vector<Candidate> best;
     std::vector<il2cpp::EnumMember> best_members;
     std::string best_enum;
 
+    // 1. Methods taking an achievement enum.
     for (const il2cpp::Enum& e : md.enums()) {
         const std::string full = e.ns.empty() ? e.name : e.ns + "." + e.name;
         if (!analyzer::isAchievementEnumName(e.name) && !analyzer::isAchievementEnumName(e.ns)) continue;
@@ -359,7 +562,6 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata) {
         r.log.push_back("enum " + full + ": " + std::to_string(members.size()) + " achievements");
 
         std::vector<Candidate> found;
-        std::vector<std::pair<std::string, Module>> modules;
         for (size_t i = 0; i < md.methodCount(); ++i) {
             const il2cpp::MethodDef m = md.method(i);
             if (m.param_count < 1 || md.param(static_cast<size_t>(m.param_start)).type != byval) continue;
@@ -375,42 +577,15 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata) {
                 r.log.push_back("  left out " + c.t.method + ": abstract");
                 continue;
             }
-            // Its code: the image's method pointer table, row = token.
-            const std::string image = md.imageOfType(m.declaring_type);
-            Module mod;
-            auto it = std::find_if(modules.begin(), modules.end(), [&](const auto& p) { return p.first == image; });
-            if (it != modules.end()) {
-                mod = it->second;
-            } else {
-                findModule(img, image, mod);
-                modules.emplace_back(image, mod);
-            }
-            const u32 row = m.token & 0xFFFFFF;
-            if (mod.count == 0 || row == 0 || row > mod.count) {
-                r.log.push_back("  left out " + c.t.method + ": no method table for " + image);
-                continue;
-            }
-            const u64 addr = img.rd64(mod.pointers + (row - 1) * 8ull);
-            if (addr == 0 || addr < img.text_off || addr >= img.text_off + img.text_size) {
-                r.log.push_back("  left out " + c.t.method + ": no code on Switch");
-                continue;
-            }
-            size_t shared = 0;
-            for (u32 k = 0; k < mod.count; ++k) shared += img.rd64(mod.pointers + k * 8ull) == addr;
-            if (shared > 1) {
-                r.log.push_back("  left out " + c.t.method + ": its code is shared with other methods");
-                continue;
-            }
-            const u32 first = img.rd32(addr);
-            if (pcRelative(first)) {
-                r.log.push_back("  left out " + c.t.method + ": starts with a PC-relative instruction");
+            const u64 addr = codeOf(m, reason);
+            if (!addr) {
+                r.log.push_back("  left out " + c.t.method + ": " + reason);
                 continue;
             }
             c.t.address = addr;
             c.t.arg_register = (m.flags & 0x10) ? 0 : 1;   // instance methods get `this` in x0
-            c.t.first_instruction = first;
-            const std::string l = lower(m.name);
-            c.rank = (contains(l, "unlock") || contains(l, "trigger") ? 2 : 1) + (contains(l, "achiev") || contains(l, "troph") ? 1 : 0);
+            c.t.first_instruction = img.rd32(addr);
+            c.rank = rankOf(m.name, owner.full());
             r.log.push_back("  candidate " + c.t.method + " at " + hexOf(addr));
             found.push_back(c);
         }
@@ -420,25 +595,100 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata) {
             best_enum = full;
         }
     }
+
+    // 2. Otherwise methods taking the achievement's name (System.String): UnlockAchievement("ACH_X"), as PC ports do.
+    std::vector<std::string> ids;
     if (best.empty()) {
-        r.why = best_enum.empty() && r.log.size() <= 1
-                    ? "no enum named after achievements in the metadata"
-                    : "no method with code on Switch takes the achievement enum and unlocks (see the log)";
-        return r;
+        s32 string_type = -1;
+        for (size_t t = 0; t < md.typeCount() && string_type < 0; ++t) {
+            const il2cpp::TypeDef td = md.type(t);
+            if (td.name == "String" && td.ns == "System") string_type = td.byval_type;
+        }
+        for (size_t i = 0; i < md.methodCount() && string_type >= 0; ++i) {
+            const il2cpp::MethodDef m = md.method(i);
+            if (m.param_count < 1 || md.param(static_cast<size_t>(m.param_start)).type != string_type) continue;
+            const il2cpp::TypeDef owner = md.type(static_cast<size_t>(m.declaring_type));
+            const std::string where = lower(owner.full() + "." + m.name);
+            if (!contains(where, "achiev") && !contains(where, "troph")) continue;
+            Candidate c;
+            c.t.method = owner.full() + "." + m.name + "(" + md.param(static_cast<size_t>(m.param_start)).name + ")";
+            std::string reason;
+            if (!unlockingName(m.name, owner.full(), reason)) continue;   // too many to log
+            if (m.flags & 0x400) {
+                r.log.push_back("  left out " + c.t.method + ": abstract");
+                continue;
+            }
+            const u64 addr = codeOf(m, reason);
+            if (!addr) {
+                r.log.push_back("  left out " + c.t.method + ": " + reason);
+                continue;
+            }
+            c.t.address = addr;
+            c.t.arg_register = (m.flags & 0x10) ? 0 : 1;
+            c.t.first_instruction = img.rd32(addr);
+            c.rank = rankOf(m.name, owner.full());
+            r.log.push_back("  candidate " + c.t.method + " at " + hexOf(addr) + " (string id)");
+            best.push_back(c);
+        }
+        if (best.empty()) {
+            r.why = "no method with code on Switch takes an achievement enum or name and unlocks (see the log)";
+            return r;
+        }
+        for (const auto& s : string_ids) {
+            if (!s.empty() && s.size() < 256 && std::find(ids.begin(), ids.end(), s) == ids.end()) ids.push_back(s);
+        }
+        if (ids.empty()) {
+            r.why = "the game unlocks by name, but no names are known: add its PC list (tools/fetch_steam.py)";
+            return r;
+        }
+        r.log.push_back("string ids: " + std::to_string(ids.size()) + " known names (PC list and ids found in the game)");
     }
     std::stable_sort(best.begin(), best.end(), [](const Candidate& a, const Candidate& b) { return a.rank > b.rank; });
     if (best.size() > kMaxHooks) best.resize(kMaxHooks);
+    const bool by_name = !ids.empty();
 
-    s64 max_value = 0;
-    for (const auto& m : best_members) max_value = std::max(max_value, m.value);
-    const u32 limit = static_cast<u32>(max_value) + 1;
-    r.counter = ram_start;
-    r.bits = ram_start + 4;
-    if (r.bits + (limit + 7) / 8 > ram_end) {
-        r.why = "no free memory after .bss for the bit array";
+    // Memory: counter (u32) [+ last hash (u32)] + one bit per achievement.
+    u32 nbits;
+    if (by_name) {
+        nbits = static_cast<u32>(std::min<size_t>(ids.size(), kMaxValue));
+        r.counter = ram_start;
+        r.bits = ram_start + 8;
+    } else {
+        s64 max_value = 0;
+        for (const auto& m : best_members) max_value = std::max(max_value, m.value);
+        nbits = static_cast<u32>(max_value) + 1;
+        r.counter = ram_start;
+        r.bits = ram_start + 4;
+    }
+    if (r.bits + (nbits + 7) / 8 > ram_end) {
+        r.why = "no free memory after .bss for the bit array (" + std::to_string(ram_end - r.bits) + " bytes, " +
+                std::to_string((nbits + 7) / 8) + " needed)";
         return r;
     }
-    if (cave_start + best.size() * kCaveStride > cave_end) {
+    // Code: per hook its cave; by name, the hash table makes each cave longer, so as many ids as fit.
+    std::vector<u32> table;
+    if (by_name) {
+        const u64 room = cave_end > cave_start ? cave_end - cave_start : 0;
+        const u64 per_hook_code = 64 * 4;
+        size_t fit = 0;
+        if (room > best.size() * per_hook_code) fit = static_cast<size_t>((room / best.size() - per_hook_code) / 4);
+        if (fit < ids.size()) {
+            while (best.size() > 1 && fit < ids.size()) {   // fewer hooks, more ids
+                best.pop_back();
+                fit = room > best.size() * per_hook_code ? static_cast<size_t>((room / best.size() - per_hook_code) / 4) : 0;
+            }
+            if (fit < ids.size()) {
+                r.log.push_back("only " + std::to_string(fit) + " of " + std::to_string(ids.size()) + " names fit after .text");
+                ids.resize(fit);
+            }
+        }
+        if (ids.size() < 1) {
+            r.why = "no free space after .text for the hook code";
+            return r;
+        }
+        nbits = static_cast<u32>(ids.size());
+        for (const auto& s : ids) table.push_back(stringHash(s));
+    } else if (cave_start + best.size() * kCaveStride > cave_end) {
         r.why = "no free space after .text for the hook code";
         return r;
     }
@@ -446,14 +696,24 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata) {
     // IPS32: per hook, the branch at the method's entry and its cave.
     const char magic[] = "IPS32";
     r.ips.assign(magic, magic + 5);
+    u64 next = cave_start;
     for (size_t i = 0; i < best.size(); ++i) {
         Target t = best[i].t;
-        t.cave = cave_start + i * kCaveStride;
+        t.cave = next;
         const std::vector<u32> code =
-            caveCode(t.cave, r.counter, r.bits, t.arg_register, limit, t.first_instruction, t.address + 4);
+            by_name ? stringCaveCode(t.cave, r.counter, r.bits, t.arg_register, table, t.first_instruction, t.address + 4)
+                    : caveCode(t.cave, r.counter, r.bits, t.arg_register, nbits, t.first_instruction, t.address + 4);
+        next = (t.cave + code.size() * 4 + 15) & ~15ull;
+        if (next > cave_end) {
+            r.why = "no free space after .text for the hook code";
+            return r;
+        }
         std::vector<u8> bytes;
         for (u32 w : code) put32(bytes, w);
-        ipsRecord(r.ips, t.cave, bytes);
+        for (size_t o = 0; o < bytes.size(); o += 0xFFF0) {   // IPS records hold at most 64 KB
+            ipsRecord(r.ips, t.cave + o, std::vector<u8>(bytes.begin() + static_cast<long>(o),
+                                                         bytes.begin() + static_cast<long>(std::min(bytes.size(), o + 0xFFF0))));
+        }
         std::vector<u8> branch;
         put32(branch, 0x14000000u | (static_cast<u32>((static_cast<s64>(t.cave) - static_cast<s64>(t.address)) / 4) & 0x3FFFFFFu));
         ipsRecord(r.ips, t.address, branch);
@@ -462,9 +722,18 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata) {
     const char eof[] = "EEOF";
     r.ips.insert(r.ips.end(), eof, eof + 4);
 
-    r.enum_name = best_enum;
-    for (const auto& m : best_members) r.achievements.push_back(Achievement{m.name, m.value, std::string(), std::string(), false});
+    if (by_name) {
+        r.by_name = true;
+        r.enum_name = "names (System.String)";
+        for (size_t i = 0; i < ids.size(); ++i) {
+            r.achievements.push_back(Achievement{ids[i], static_cast<s64>(i), std::string(), std::string(), false});
+        }
+    } else {
+        r.enum_name = best_enum;
+        for (const auto& m : best_members) r.achievements.push_back(Achievement{m.name, m.value, std::string(), std::string(), false});
+    }
     r.log.push_back("hooked " + std::to_string(r.hooks.size()) + " method(s); counter at main+" + hexOf(r.counter) +
+                    (by_name ? ", last name's hash at main+" + hexOf(r.counter + 4) : std::string()) +
                     ", bits at main+" + hexOf(r.bits));
     r.ok = true;
     return r;
@@ -518,7 +787,11 @@ bool writeFiles(const Result& r, const std::string& dir, const std::string& titl
     readme += "After a game update, make it again (the update changes the build).\n\n";
     readme += "What it does: when the game unlocks an achievement it calls";
     for (const auto& h : r.hooks) readme += "\n  " + h.method;
-    readme += "\nwith the achievement's " + r.enum_name + " value. The patch makes that call first set one bit\n";
+    readme += r.by_name ? "\nwith the achievement's name. The patch makes that call look the name up in a table of the\n"
+                          "achievements' names (from the PC list) and set its bit"
+                        : "\nwith the achievement's " + r.enum_name + " value. The patch makes that call first set one bit";
+    if (r.by_name) readme += "\n(the hash of the last name seen is at " + hexOf(r.counter + 4) + ": a name not in the list sets no bit)";
+    readme += "\n";
     readme += "in main's free memory; TrophyNX's live module reads the bit and unlocks the achievement.\n";
     readme += "Only unlocks from now on are seen, not the ones earned before the patch.\n\n";
     readme += "Install: copy the atmosphere and switch folders of this folder to the root of the SD card,\n";
