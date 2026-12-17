@@ -950,18 +950,33 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
             ++sampled;
             for (s64 d = -2; d <= 2; ++d) at[d + 2] += accessor(slotCode(m, d));
         }
-        if (!md.methodIndexUsable()) {   // per image: its table has one slot per method of the image
-            size_t n = 0;
-            for (size_t i = 0; i < md.methodCount(); ++i) n += md.imageOfType(md.method(i).declaring_type) == "Assembly-CSharp.dll";
-            Module mod;
-            findModule(img, "Assembly-CSharp.dll", mod);
-            r.log.push_back("metadata check: Assembly-CSharp.dll has " + std::to_string(n) + " methods, main's table " +
-                            std::to_string(mod.count));
+        // Exact when the tables are known: one slot per method index (v24.0 / 24.1), per method of each image
+        // (later). Otherwise the accessors' peak at their own slot.
+        std::string mismatch;
+        bool counted = false;
+        if (md.methodIndexUsable()) {
+            s32 top = -1;
+            for (size_t i = 0; i < md.methodCount(); ++i) top = std::max(top, md.method(i).method_index);
+            counted = true;
+            if (static_cast<u64>(top) + 1 != global.count)
+                mismatch = std::to_string(top + 1) + " method indexes in the metadata, " + std::to_string(global.count) + " in main";
+        } else {
+            std::map<std::string, size_t> per_image;
+            for (size_t i = 0; i < md.methodCount(); ++i) ++per_image[md.imageOfType(md.method(i).declaring_type)];
+            for (const auto& im : per_image) {
+                Module mod;
+                if (im.first.empty() || !findModule(img, im.first, mod) || mod.count == 0) continue;
+                counted = true;
+                if (mod.count != im.second && mismatch.empty())
+                    mismatch = im.first + ": " + std::to_string(im.second) + " methods in the metadata, " +
+                               std::to_string(mod.count) + " in main";
+            }
         }
         const size_t off = std::max({at[0], at[1], at[3], at[4]});
         r.log.push_back("metadata check: " + std::to_string(at[2]) + " of " + std::to_string(sampled) +
-                        " property accessors are one load / store at their slot, " + std::to_string(off) + " at most one or two off");
-        if (sampled >= 200 && at[2] < 2 * off + 10) {
+                        " property accessors are one load / store at their slot, " + std::to_string(off) + " at most one or two off" +
+                        (counted ? mismatch.empty() ? "; method counts match" : "; " + mismatch : ""));
+        if ((counted && !mismatch.empty()) || (!counted && sampled >= 200 && at[2] * 10 < off * 11)) {
             r.why = "global-metadata.dat doesn't match main (probably the base game's, with the update's main): start the "
                     "game, open TrophyScout from the album and press - to take it from the game's memory, then analyze again";
             return r;

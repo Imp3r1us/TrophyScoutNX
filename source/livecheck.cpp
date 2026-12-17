@@ -83,7 +83,9 @@ bool dumpMetadata(u32 version, const std::string& out_path, std::string& note) {
                 const size_t n = static_cast<size_t>(std::min<u64>(kChunk + 0x200, next - at));
                 if (R_FAILED(readMemory(at, buf.data(), n))) break;
                 for (size_t o = 0; o + 0x200 <= n && o < kChunk; o += 8) {
-                    if (le32(&buf[o]) != 0xFAB11BAFu || le32(&buf[o + 4]) != version) continue;
+                    if (le32(&buf[o]) != 0xFAB11BAFu) continue;
+                    const u32 v = le32(&buf[o + 4]);
+                    if (version ? v != version : (v < 16 || v > 40)) continue;
                     const u32 header = le32(&buf[o + 8]);
                     if (header < 0x80 || header > 0x200 || header % 8) continue;
                     u64 end = header;
@@ -104,7 +106,7 @@ bool dumpMetadata(u32 version, const std::string& out_path, std::string& note) {
         addr = next;
     }
     if (!best_size) {
-        note = fmt("No global-metadata.dat (v%llu) found in the game's memory (%llu regions read).", version, regions);
+        note = fmt("No il2cpp global-metadata.dat found in the game's memory (%llu regions read).", regions, 0);
         return false;
     }
     FILE* fp = std::fopen(out_path.c_str(), "wb");
@@ -278,20 +280,20 @@ ui::ResultTab run(std::string& title) {
         romfs_md.clear();
     }
     const std::string mem_md = work + "/global-metadata.mem.dat", mem_txt = work + "/global-metadata.mem.txt";
-    if (romfs_md.size() == 8 && le32(reinterpret_cast<const u8*>(romfs_md.data())) == 0xFAB11BAFu &&
-        readText(mem_txt).compare(0, 32, build.substr(0, 32)) != 0) {
+    // Known Unity (the RomFS copy): its version. Otherwise any version, looked for once per build (a game that
+    // isn't Unity has none: the marker says so and the next checks skip the search).
+    const bool unity = romfs_md.size() == 8 && le32(reinterpret_cast<const u8*>(romfs_md.data())) == 0xFAB11BAFu;
+    if (readText(mem_txt).compare(0, 32, build.substr(0, 32)) != 0) {
         std::string note;
         L.push_back("");
-        if (dumpMetadata(le32(reinterpret_cast<const u8*>(romfs_md.data()) + 4), mem_md, note)) {
-            if (FILE* fp = std::fopen(mem_txt.c_str(), "wb")) {
-                std::fputs(build.c_str(), fp);
-                std::fclose(fp);
-            }
-            L.push_back(note);
-            L.push_back("Analyze the game again (TrophyScout as a full app: hold R on a game) to make its hook with it.");
-        } else {
-            L.push_back(note);
+        const bool got = dumpMetadata(unity ? le32(reinterpret_cast<const u8*>(romfs_md.data()) + 4) : 0, mem_md, note);
+        selector::ensureDirectoryRecursive(work);
+        if (FILE* fp = std::fopen(mem_txt.c_str(), "wb")) {
+            std::fputs((build + (got ? "" : " none")).c_str(), fp);
+            std::fclose(fp);
         }
+        L.push_back(note);
+        if (got) L.push_back("Analyze the game again (TrophyScout as a full app: hold R on a game) to make its hook with it.");
     }
 
     const std::string info_path = std::string(selector::kHooksDir) + "/" + tid + "/hook.txt";

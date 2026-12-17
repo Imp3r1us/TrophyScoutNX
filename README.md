@@ -111,7 +111,10 @@ the update's: their method numbers don't line up, and a hook made from the pair 
 functions. TrophyScout now checks the pair first (most property accessors must be one load or store and
 `ret` at their own slot, far more than one or two slots off) and makes no hook when it fails. To get the
 right file: start the game, press HOME, open TrophyScout from the album and press **-**: it copies
-`global-metadata.dat` from the game's memory to `work/<id>/global-metadata.mem.dat` (once per build).
+`global-metadata.dat` from the game's memory to `work/<id>/global-metadata.mem.dat` (once per build; a game
+TrophyScout hasn't analyzed yet is searched for any metadata version). The check compares method counts
+(one slot per method index, or per method of each image), which match exactly when the pair is right:
+Ittle Dew's copy from memory gives 26648 and 26648, its RomFS copy 24572.
 Then analyze the game again as a full app (hold R on a game): the hook is made from that copy.
 This also concerns the hooks made earlier for COCOON, Hollow Knight, Blasphemous, BALL x PIT and DAVE THE
 DIVER: they came from base-game metadata with the update's main, so they are wrong; make them again this way.
