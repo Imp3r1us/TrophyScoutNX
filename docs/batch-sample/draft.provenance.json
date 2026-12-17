@@ -1,0 +1,79 @@
+{
+  "generator": "analyzer::writeTrophyDraft (count rules on found ids: a guess until a save reader confirms them)",
+  "pipeline_version": "1.0",
+  "draft": "out/drafts/0100000000001000.json",
+  "achievements": [
+    {
+      "placeholder": false,
+      "id": "fifth",
+      "rule_path": "NEW_ACHIEVEMENT_1_5",
+      "evidence": [
+        { "basis": "observed", "what": "id-like string", "ref": "main .rodata+0x40C (address 0x100C)" },
+        { "basis": "observed", "what": "external definition", "ref": "NEW_ACHIEVEMENT_1_5 \"Fifth\" in Steam 4242 Test Game One + PS4 trophy list (typed by hand)" },
+        { "basis": "observed", "what": "external entry matched a game id by id", "ref": "NEW_ACHIEVEMENT_1_5" },
+        { "basis": "generated", "what": "draft rule count on \"NEW_ACHIEVEMENT_1_5\"", "ref": "out/drafts/0100000000001000.json: fifth" }
+      ]
+    },
+    {
+      "placeholder": false,
+      "id": "boss_rush",
+      "rule_path": "ACH_BOSS_RUSH",
+      "evidence": [
+        { "basis": "observed", "what": "id-like string", "ref": "main .rodata+0x420 (address 0x1020)" },
+        { "basis": "observed", "what": "external definition", "ref": "ACH_BOSS_RUSH \"Boss Rush\" in Steam 4242 Test Game One + PS4 trophy list (typed by hand)" },
+        { "basis": "observed", "what": "external entry matched a game id by id", "ref": "ACH_BOSS_RUSH" },
+        { "basis": "heuristic", "what": "boolean_flag bool: key \"bossRush\" ~ ACH_BOSS_RUSH (id)", "ref": "save.json @ stats.bossRush" },
+        { "basis": "heuristic", "what": "counter number: changed only at 02_boss (earned ACH_BOSS_RUSH), whose note names ACH_BOSS_RUSH (1 of 5 fields that changed only there)", "ref": "save.json @ stats.kills" },
+        { "basis": "heuristic", "what": "boolean_flag u8: changed only at 02_boss (earned ACH_BOSS_RUSH), whose note names ACH_BOSS_RUSH (1 of 5 fields that changed only there)", "ref": "slot.bin @ 0x0010" },
+        { "basis": "heuristic", "what": "counter u32: changed only at 02_boss (earned ACH_BOSS_RUSH), whose note names ACH_BOSS_RUSH (1 of 5 fields that changed only there)", "ref": "slot.bin @ 0x0020" },
+        { "basis": "heuristic", "what": "bitfield u8: changed only at 02_boss (earned ACH_BOSS_RUSH), whose note names ACH_BOSS_RUSH (1 of 5 fields that changed only there)", "ref": "slot.bin @ 0x0038" },
+        { "basis": "generated", "what": "draft rule count on \"ACH_BOSS_RUSH\"", "ref": "out/drafts/0100000000001000.json: boss_rush" }
+      ]
+    },
+    {
+      "placeholder": false,
+      "id": "collector",
+      "rule_path": "Trophy_AllCollectibles",
+      "evidence": [
+        { "basis": "observed", "what": "id-like string", "ref": "main .rodata+0x42E (address 0x102E)" },
+        { "basis": "observed", "what": "external definition", "ref": "Trophy_AllCollectibles \"Collector\" in Steam 4242 Test Game One + PS4 trophy list (typed by hand)" },
+        { "basis": "observed", "what": "external entry matched a game id by id", "ref": "Trophy_AllCollectibles" },
+        { "basis": "generated", "what": "draft rule count on \"Trophy_AllCollectibles\"", "ref": "out/drafts/0100000000001000.json: collector" }
+      ]
+    },
+    {
+      "placeholder": false,
+      "id": "secret_ending",
+      "rule_path": "ACH_SECRET_ENDING",
+      "evidence": [
+        { "basis": "observed", "what": "id-like string", "ref": "main .rodata+0x4F8 (address 0x10F8)" },
+        { "basis": "generated", "what": "draft rule count on \"ACH_SECRET_ENDING\"", "ref": "out/drafts/0100000000001000.json: secret_ending" }
+      ]
+    },
+    {
+      "placeholder": false,
+      "id": "data_trophy_gold",
+      "rule_path": "Data_Trophy_Gold",
+      "evidence": [
+        { "basis": "observed", "what": "id-like string", "ref": "main .data+0x77C (address 0x2004)" },
+        { "basis": "generated", "what": "draft rule count on \"Data_Trophy_Gold\"", "ref": "out/drafts/0100000000001000.json: data_trophy_gold" }
+      ]
+    },
+    {
+      "placeholder": true,
+      "id": "ghost",
+      "rule_path": "?",
+      "evidence": [
+        { "basis": "observed", "what": "external definition", "ref": "ACH_NOT_IN_GAME \"Ghost\" in Steam 4242 Test Game One + PS4 trophy list (typed by hand)" }
+      ]
+    },
+    {
+      "placeholder": true,
+      "id": "platinum",
+      "rule_path": "?",
+      "evidence": [
+        { "basis": "observed", "what": "external definition", "ref": "\"Platinum\" in Steam 4242 Test Game One + PS4 trophy list (typed by hand)" }
+      ]
+    }
+  ]
+}

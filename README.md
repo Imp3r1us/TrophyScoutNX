@@ -238,6 +238,19 @@ rewrites, and a bare `ret`). The enum names are only a draft: rename them in the
 On a PC: `sh tests/hook_games.sh` makes the hooks for every `switch-output/work/<id>/` that has a
 `main_copy.nso` (Unity games also need `global-metadata.dat` there).
 
+## Many games at once (PC batch)
+
+`tools/batch.sh` builds and runs `scout_batch`, which analyzes every game of a folder (`switch-output/work/` as is)
+and writes a feasibility report per game: engine and confidence, ids, enums, external lists with provenance, hook
+candidates and their checks, save-snapshot fields, ranked next steps, a draft that never overwrites a reviewed one,
+and a batch summary. It resumes interrupted batches and skips games whose inputs haven't changed. PC only: nothing it
+reports is validated on a Switch until you record a test.
+
+    docker run --rm -v "$(pwd -W)":/src -w /src devkitpro/devkita64 sh tools/batch.sh switch-output/work switch-output/batch \
+        --lists switch-output/lists --events switch-output/events
+
+Options, report format, statuses and limits: [docs/BATCH.md](docs/BATCH.md); a sample: `docs/batch-sample/`.
+
 ## Checking on a PC
 
 Copy `sdmc:/switch/TrophyScout/work/` to `switch-output/work/`, then

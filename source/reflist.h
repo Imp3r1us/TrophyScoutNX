@@ -14,6 +14,7 @@
 //     "guess" the words agree, abbreviations included (ACH_CLK_MOON_4 ~ Moon_Cloak4: clk ~ cloak), numbers equal.
 // Portable (no libnx).
 #include <string>
+#include <utility>
 #include <vector>
 
 struct Analysis;
@@ -30,6 +31,9 @@ struct Entry {
 struct List {
     std::string source;         // "Steam 1497440 COCOON", or the file name
     std::vector<Entry> entries;
+    // Other "# key: value" header lines (tools/fetch_steam.py writes url, retrieved, tid, title, appid): provenance.
+    std::vector<std::pair<std::string, std::string>> meta;
+    std::string metaValue(const std::string& key) const;
 };
 
 bool parse(const std::string& text, List& out, std::string& why);

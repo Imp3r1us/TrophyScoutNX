@@ -1,0 +1,542 @@
+{
+  "schema": "trophyscout.feasibility",
+  "schema_version": 1,
+  "pipeline_version": "1.0",
+  "game": {
+    "id": "0100000000001000",
+    "title_id": "0100000000001000",
+    "title": "Test Game One",
+    "version": "1.0.2",
+    "build_id": "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
+    "folder": "fixture/games/0100000000001000",
+    "identified_by": [
+      { "signal": "info.txt title", "value": "Test Game One", "source": "fixture/games/0100000000001000/info.txt" },
+      { "signal": "info.txt steam_appid", "value": "4242", "source": "fixture/games/0100000000001000/info.txt" },
+      { "signal": "folder name", "value": "0100000000001000", "source": "fixture/games/0100000000001000" },
+      { "signal": "main build id", "value": "0001020304050607", "source": "fixture/games/0100000000001000/main_copy.nso" }
+    ],
+    "inputs": {
+      "main": "fixture/games/0100000000001000/main_copy.nso",
+      "main_format": "nso",
+      "metadata": "",
+      "metadata_memory_copy": "",
+      "metadata_memory_build": "",
+      "romfs": "",
+      "nacp": "",
+      "info": "fixture/games/0100000000001000/info.txt",
+      "events": "",
+      "saves": "fixture/games/0100000000001000/saves",
+      "validation": "fixture/games/0100000000001000/validation.txt",
+      "lists": []
+    },
+    "eligible": true,
+    "why_not": ""
+  },
+  "engine": {
+    "confidence": "medium",
+    "names": ["Unity (il2cpp)"],
+    "evidence": [
+      { "engine": "Unity (il2cpp)", "evidence": "il2cpp_init", "from": "main" }
+    ],
+    "reader_guess": "json",
+    "reader_reason": "Unity: saves are usually JSON (JsonUtility / Newtonsoft), NRBF or Easy Save 3. Check the save in Save Lab."
+  },
+  "resources": {
+    "executables": [
+      {
+        "path": "fixture/games/0100000000001000/main_copy.nso",
+        "format": "nso",
+        "build_id": "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
+        "size": 1944,
+        "segments": [
+          { "name": ".text", "size": 1024, "compressed": false },
+          { "name": ".rodata", "size": 888, "compressed": true },
+          { "name": ".data", "size": 32, "compressed": false }
+        ],
+        "bss_size": 256
+      }
+    ],
+    "symbols": { "total": 5, "imported": 3, "exported_functions": 2, "stripped": false },
+    "game_files": [],
+    "game_files_notes": [],
+    "features": ["mounts its save with nn::fs::MountSaveData", "AES from nn::crypto: the save may be encrypted"],
+    "engine_notes": ["Unity il2cpp: the game's C# strings (achievement ids, save keys) are in the romfs, Data/Managed/Metadata/global-metadata.dat, not in main.", "If the save looks random, try the key candidates as AES keys (TrophyNX's decrypt \"aes-ecb\" on the aes-key-scan branch). Never commit a real key."],
+    "finding_counts": { "achievement_ids": 5, "achievement_texts": 4, "achievement_enums": 0, "symbols": 4, "save_hints": 2 }
+  },
+  "findings": [
+    { "kind": "symbol", "text": "AchievementSystem::Unlock(int)", "ref": "main+0x1234", "basis": "observed" },
+    { "kind": "achievement_text", "text": "AchievementManager", "ref": "main .rodata+0x445 (address 0x1045)", "basis": "observed" },
+    { "kind": "achievement_text", "text": "UnlockAchievement", "ref": "main .rodata+0x458 (address 0x1058)", "basis": "observed" },
+    { "kind": "achievement_text", "text": "Achievement unlocked: %s", "ref": "main .rodata+0x46A (address 0x106A)", "basis": "observed" },
+    { "kind": "achievement_text", "text": "HandleAchievementUnlocked", "ref": "main .rodata+0x4DE (address 0x10DE)", "basis": "observed" },
+    { "kind": "save_hint", "text": "save:/slot%d.sav", "ref": "main .rodata+0x483 (address 0x1083)", "basis": "observed" },
+    { "kind": "save_hint", "text": "profile.dat", "ref": "main .rodata+0x494 (address 0x1094)", "basis": "observed" }
+  ],
+  "external_lists": {
+    "sources": [
+      {
+        "provider": "lists-dir",
+        "path": "fixture/lists/0100000000001000.txt",
+        "source": "Steam 4242 Test Game One",
+        "url": "https://steamcommunity.com/stats/4242/achievements/?l=english",
+        "retrieved": "2026-12-01T00:00:00Z",
+        "tid": "",
+        "title": "",
+        "appid": "4242",
+        "entries": 4,
+        "signals": ["file named after the title id", "appid header is the game's steam_appid", "title \"Steam 4242 Test Game One\" is the game's", "3 of its ids found in the game"],
+        "id_overlap": 3,
+        "status": "accepted",
+        "why": ""
+      },
+      {
+        "provider": "lists-dir",
+        "path": "fixture/lists/other_tid.txt",
+        "source": "another game",
+        "url": "",
+        "retrieved": "",
+        "tid": "0100000000009000",
+        "title": "Test Game One",
+        "appid": "",
+        "entries": 1,
+        "signals": ["title \"Test Game One\" is the game's"],
+        "id_overlap": 0,
+        "status": "rejected",
+        "why": "its tid header names another title (0100000000009000)"
+      },
+      {
+        "provider": "lists-dir",
+        "path": "fixture/lists/ps4_list.txt",
+        "source": "PS4 trophy list (typed by hand)",
+        "url": "",
+        "retrieved": "",
+        "tid": "0100000000001000",
+        "title": "",
+        "appid": "",
+        "entries": 2,
+        "signals": ["tid header is the title id"],
+        "id_overlap": 0,
+        "status": "accepted",
+        "why": ""
+      },
+      {
+        "provider": "lists-dir",
+        "path": "fixture/lists/same_title.txt",
+        "source": "Steam 999 Test Game One",
+        "url": "",
+        "retrieved": "",
+        "tid": "",
+        "title": "Test Game One",
+        "appid": "999",
+        "entries": 2,
+        "signals": ["title \"Test Game One\" is the game's"],
+        "id_overlap": 0,
+        "status": "rejected",
+        "why": "title alone is not enough (0 ids corroborate it, 2 needed)"
+      }
+    ],
+    "accepted": 2,
+    "definitions": [
+      {
+        "id": "ACH_BOSS_RUSH",
+        "name": "Boss Rush",
+        "desc": "Beat the boss rush",
+        "hidden": false,
+        "normalized": "bossrush",
+        "sources": ["Steam 4242 Test Game One (lists-dir: fixture/lists/0100000000001000.txt)", "PS4 trophy list (typed by hand) (lists-dir: fixture/lists/ps4_list.txt)"]
+      },
+      {
+        "id": "NEW_ACHIEVEMENT_1_5",
+        "name": "Fifth",
+        "desc": "Do the fifth thing",
+        "hidden": false,
+        "normalized": "newachievement15",
+        "sources": ["Steam 4242 Test Game One (lists-dir: fixture/lists/0100000000001000.txt)"]
+      },
+      {
+        "id": "Trophy_AllCollectibles",
+        "name": "Collector",
+        "desc": "Find every collectible",
+        "hidden": false,
+        "normalized": "allcollectibles",
+        "sources": ["Steam 4242 Test Game One (lists-dir: fixture/lists/0100000000001000.txt)"]
+      },
+      {
+        "id": "ACH_NOT_IN_GAME",
+        "name": "Ghost",
+        "desc": "Not in the Switch code",
+        "hidden": true,
+        "normalized": "notingame",
+        "sources": ["Steam 4242 Test Game One (lists-dir: fixture/lists/0100000000001000.txt)"]
+      },
+      {
+        "id": "",
+        "name": "Platinum",
+        "desc": "Earn every trophy",
+        "hidden": false,
+        "normalized": "platinum",
+        "sources": ["PS4 trophy list (typed by hand) (lists-dir: fixture/lists/ps4_list.txt)"]
+      }
+    ],
+    "matched_in_game": 3,
+    "note": "External ids are matched to strings found in the Switch code; a match is not proof that the Switch build uses that id for that achievement."
+  },
+  "achievements": [
+    {
+      "id": "NEW_ACHIEVEMENT_1_5",
+      "name": "Fifth",
+      "desc": "Do the fifth thing",
+      "statuses": ["external_definition_found", "internal_identifier_found", "generated", "manual_review_required"],
+      "evidence": [
+        { "basis": "observed", "what": "id-like string", "ref": "main .rodata+0x40C (address 0x100C)" },
+        { "basis": "observed", "what": "external definition", "ref": "NEW_ACHIEVEMENT_1_5 \"Fifth\" in Steam 4242 Test Game One + PS4 trophy list (typed by hand)" },
+        { "basis": "observed", "what": "external entry matched a game id by id", "ref": "NEW_ACHIEVEMENT_1_5" },
+        { "basis": "generated", "what": "draft rule count on \"NEW_ACHIEVEMENT_1_5\"", "ref": "out/drafts/0100000000001000.json: fifth" }
+      ],
+      "sources": ["Steam 4242 Test Game One (lists-dir: fixture/lists/0100000000001000.txt)"]
+    },
+    {
+      "id": "ACH_BOSS_RUSH",
+      "name": "Boss Rush",
+      "desc": "Beat the boss rush",
+      "statuses": ["external_definition_found", "internal_identifier_found", "candidate_save_field_found", "generated", "validated_on_switch"],
+      "evidence": [
+        { "basis": "observed", "what": "id-like string", "ref": "main .rodata+0x420 (address 0x1020)" },
+        { "basis": "observed", "what": "external definition", "ref": "ACH_BOSS_RUSH \"Boss Rush\" in Steam 4242 Test Game One + PS4 trophy list (typed by hand)" },
+        { "basis": "observed", "what": "external entry matched a game id by id", "ref": "ACH_BOSS_RUSH" },
+        { "basis": "heuristic", "what": "boolean_flag bool: key \"bossRush\" ~ ACH_BOSS_RUSH (id)", "ref": "save.json @ stats.bossRush" },
+        { "basis": "heuristic", "what": "counter number: changed only at 02_boss (earned ACH_BOSS_RUSH), whose note names ACH_BOSS_RUSH (1 of 5 fields that changed only there)", "ref": "save.json @ stats.kills" },
+        { "basis": "heuristic", "what": "boolean_flag u8: changed only at 02_boss (earned ACH_BOSS_RUSH), whose note names ACH_BOSS_RUSH (1 of 5 fields that changed only there)", "ref": "slot.bin @ 0x0010" },
+        { "basis": "heuristic", "what": "counter u32: changed only at 02_boss (earned ACH_BOSS_RUSH), whose note names ACH_BOSS_RUSH (1 of 5 fields that changed only there)", "ref": "slot.bin @ 0x0020" },
+        { "basis": "heuristic", "what": "bitfield u8: changed only at 02_boss (earned ACH_BOSS_RUSH), whose note names ACH_BOSS_RUSH (1 of 5 fields that changed only there)", "ref": "slot.bin @ 0x0038" },
+        { "basis": "generated", "what": "draft rule count on \"ACH_BOSS_RUSH\"", "ref": "out/drafts/0100000000001000.json: boss_rush" },
+        { "basis": "validated", "what": "switch test 2026-12-01: SYNTHETIC record for the test suite (no console involved)", "ref": "fixture/games/0100000000001000/validation.txt" }
+      ],
+      "sources": ["Steam 4242 Test Game One (lists-dir: fixture/lists/0100000000001000.txt)", "PS4 trophy list (typed by hand) (lists-dir: fixture/lists/ps4_list.txt)"]
+    },
+    {
+      "id": "Trophy_AllCollectibles",
+      "name": "Collector",
+      "desc": "Find every collectible",
+      "statuses": ["external_definition_found", "internal_identifier_found", "generated", "manual_review_required"],
+      "evidence": [
+        { "basis": "observed", "what": "id-like string", "ref": "main .rodata+0x42E (address 0x102E)" },
+        { "basis": "observed", "what": "external definition", "ref": "Trophy_AllCollectibles \"Collector\" in Steam 4242 Test Game One + PS4 trophy list (typed by hand)" },
+        { "basis": "observed", "what": "external entry matched a game id by id", "ref": "Trophy_AllCollectibles" },
+        { "basis": "generated", "what": "draft rule count on \"Trophy_AllCollectibles\"", "ref": "out/drafts/0100000000001000.json: collector" }
+      ],
+      "sources": ["Steam 4242 Test Game One (lists-dir: fixture/lists/0100000000001000.txt)"]
+    },
+    {
+      "id": "ACH_SECRET_ENDING",
+      "name": "Secret Ending",
+      "desc": "",
+      "statuses": ["internal_identifier_found", "generated", "manual_review_required"],
+      "evidence": [
+        { "basis": "observed", "what": "id-like string", "ref": "main .rodata+0x4F8 (address 0x10F8)" },
+        { "basis": "generated", "what": "draft rule count on \"ACH_SECRET_ENDING\"", "ref": "out/drafts/0100000000001000.json: secret_ending" }
+      ],
+      "sources": []
+    },
+    {
+      "id": "Data_Trophy_Gold",
+      "name": "Data Trophy Gold",
+      "desc": "",
+      "statuses": ["internal_identifier_found", "generated", "manual_review_required"],
+      "evidence": [
+        { "basis": "observed", "what": "id-like string", "ref": "main .data+0x77C (address 0x2004)" },
+        { "basis": "generated", "what": "draft rule count on \"Data_Trophy_Gold\"", "ref": "out/drafts/0100000000001000.json: data_trophy_gold" }
+      ],
+      "sources": []
+    },
+    {
+      "id": "ACH_NOT_IN_GAME",
+      "name": "Ghost",
+      "desc": "Not in the Switch code",
+      "statuses": ["external_definition_found", "manual_review_required"],
+      "evidence": [
+        { "basis": "observed", "what": "external definition", "ref": "ACH_NOT_IN_GAME \"Ghost\" in Steam 4242 Test Game One + PS4 trophy list (typed by hand)" }
+      ],
+      "sources": ["Steam 4242 Test Game One (lists-dir: fixture/lists/0100000000001000.txt)"]
+    },
+    {
+      "id": "",
+      "name": "Platinum",
+      "desc": "Earn every trophy",
+      "statuses": ["external_definition_found", "manual_review_required"],
+      "evidence": [
+        { "basis": "observed", "what": "external definition", "ref": "\"Platinum\" in Steam 4242 Test Game One + PS4 trophy list (typed by hand)" }
+      ],
+      "sources": ["PS4 trophy list (typed by hand) (lists-dir: fixture/lists/ps4_list.txt)"]
+    }
+  ],
+  "hooks": [
+    {
+      "finder": "native",
+      "ok": false,
+      "why": "no MOD0 header in main",
+      "basis": "heuristic",
+      "enum": "",
+      "by_name": false,
+      "record": false,
+      "build": "",
+      "achievements": 0,
+      "checks": [],
+      "targets": [],
+      "targets_total": 0,
+      "log": []
+    }
+  ],
+  "save_analysis": {
+    "snapshots": [
+      { "label": "01_start", "path": "fixture/games/0100000000001000/saves/01_start", "event": "" },
+      { "label": "02_boss", "path": "fixture/games/0100000000001000/saves/02_boss", "event": "earned ACH_BOSS_RUSH" },
+      { "label": "03_idle", "path": "fixture/games/0100000000001000/saves/03_idle", "event": "idle" }
+    ],
+    "files": [
+      {
+        "path": "enc.dat",
+        "format": "high_entropy",
+        "limitation": "high entropy (7.91 bits/byte): looks encrypted or compressed; needs the game's documented export or a supported decryption, so it is not read as raw values",
+        "snapshots": 3,
+        "fields_total": 0,
+        "fields": []
+      },
+      {
+        "path": "progress.gz",
+        "format": "gzip",
+        "limitation": "gzip-compressed: this tool links no decompressor; add the decompressed file (gzip -dc) as the snapshot",
+        "snapshots": 3,
+        "fields_total": 0,
+        "fields": []
+      },
+      {
+        "path": "save.json",
+        "format": "json",
+        "limitation": "",
+        "snapshots": 3,
+        "fields_total": 4,
+        "fields": [
+          {
+            "location": "stats.bossRush",
+            "type": "bool",
+            "endianness": "n/a",
+            "values": ["false", "true", "true"],
+            "changed": 1,
+            "transitions": 2,
+            "consistent": false,
+            "category": "boolean_flag",
+            "noise": false,
+            "event_specific": true,
+            "changed_in": ["02_boss (earned ACH_BOSS_RUSH)"],
+            "context": "",
+            "correlation": "key \"bossRush\" ~ ACH_BOSS_RUSH (id)",
+            "basis": "heuristic"
+          },
+          {
+            "location": "stats.kills",
+            "type": "number",
+            "endianness": "n/a",
+            "values": ["3", "4", "4"],
+            "changed": 1,
+            "transitions": 2,
+            "consistent": false,
+            "category": "counter",
+            "noise": false,
+            "event_specific": true,
+            "changed_in": ["02_boss (earned ACH_BOSS_RUSH)"],
+            "context": "",
+            "correlation": "changed only at 02_boss (earned ACH_BOSS_RUSH), whose note names ACH_BOSS_RUSH (1 of 5 fields that changed only there)",
+            "basis": "heuristic"
+          },
+          {
+            "location": "lastSaved",
+            "type": "number",
+            "endianness": "n/a",
+            "values": ["1765000000", "1765003000", "1765006000"],
+            "changed": 2,
+            "transitions": 2,
+            "consistent": true,
+            "category": "timestamp_like",
+            "noise": true,
+            "event_specific": false,
+            "changed_in": ["02_boss (earned ACH_BOSS_RUSH)", "03_idle (idle)"],
+            "context": "",
+            "correlation": "",
+            "basis": "heuristic"
+          },
+          {
+            "location": "stats.playTime",
+            "type": "number",
+            "endianness": "n/a",
+            "values": ["12.5", "40.25", "61.0"],
+            "changed": 2,
+            "transitions": 2,
+            "consistent": true,
+            "category": "playtime_like",
+            "noise": true,
+            "event_specific": false,
+            "changed_in": ["02_boss (earned ACH_BOSS_RUSH)", "03_idle (idle)"],
+            "context": "",
+            "correlation": "",
+            "basis": "heuristic"
+          }
+        ]
+      },
+      {
+        "path": "slot.bin",
+        "format": "binary",
+        "limitation": "",
+        "snapshots": 3,
+        "fields_total": 4,
+        "fields": [
+          {
+            "location": "0x0010",
+            "type": "u8",
+            "endianness": "n/a",
+            "values": ["0x00", "0x01", "0x01"],
+            "changed": 1,
+            "transitions": 2,
+            "consistent": false,
+            "category": "boolean_flag",
+            "noise": false,
+            "event_specific": true,
+            "changed_in": ["02_boss (earned ACH_BOSS_RUSH)"],
+            "context": "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+            "correlation": "changed only at 02_boss (earned ACH_BOSS_RUSH), whose note names ACH_BOSS_RUSH (1 of 5 fields that changed only there)",
+            "basis": "heuristic"
+          },
+          {
+            "location": "0x0020",
+            "type": "u32",
+            "endianness": "big",
+            "values": ["7", "8", "8"],
+            "changed": 1,
+            "transitions": 2,
+            "consistent": false,
+            "category": "counter",
+            "noise": false,
+            "event_specific": true,
+            "changed_in": ["02_boss (earned ACH_BOSS_RUSH)"],
+            "context": "00 00 00 00 00 00 00 00 00 00 00 07 00 00 00 00 00 00 00 00",
+            "correlation": "changed only at 02_boss (earned ACH_BOSS_RUSH), whose note names ACH_BOSS_RUSH (1 of 5 fields that changed only there)",
+            "basis": "heuristic"
+          },
+          {
+            "location": "0x0038",
+            "type": "u8",
+            "endianness": "n/a",
+            "values": ["0x01", "0x03", "0x03"],
+            "changed": 1,
+            "transitions": 2,
+            "consistent": false,
+            "category": "bitfield",
+            "noise": false,
+            "event_specific": true,
+            "changed_in": ["02_boss (earned ACH_BOSS_RUSH)"],
+            "context": "40 C3 33 69 00 00 00 00 01 00 00 00 00 00 00 00",
+            "correlation": "changed only at 02_boss (earned ACH_BOSS_RUSH), whose note names ACH_BOSS_RUSH (1 of 5 fields that changed only there)",
+            "basis": "heuristic"
+          },
+          {
+            "location": "0x0030",
+            "type": "u32",
+            "endianness": "little",
+            "values": ["1765000000", "1765003000", "1765006000"],
+            "changed": 2,
+            "transitions": 2,
+            "consistent": true,
+            "category": "timestamp_like",
+            "noise": true,
+            "event_specific": false,
+            "changed_in": ["02_boss (earned ACH_BOSS_RUSH)", "03_idle (idle)"],
+            "context": "00 00 00 00 00 00 00 00 40 C3 33 69 00 00 00 00 01 00 00 00",
+            "correlation": "",
+            "basis": "heuristic"
+          }
+        ]
+      }
+    ],
+    "warnings": [],
+    "promising_fields": 5,
+    "summary": "3 snapshot(s), 4 file(s), 8 changing field(s) (3 likely noise), 5 promising"
+  },
+  "stages": [
+    { "name": "main", "version": 1, "state": "completed", "reason": "5 ids, 4 texts, 4 symbols, engines: Unity (il2cpp)" },
+    { "name": "romfs", "version": 1, "state": "skipped", "reason": "missing: an extracted RomFS folder (romfs/) for the game's own files" },
+    { "name": "unity_il2cpp", "version": 1, "state": "skipped", "reason": "missing: global-metadata.dat (game folder, romfs/, or global-metadata.mem.dat + .mem.build for build 0001020304050607)" },
+    { "name": "unreal_reflection", "version": 1, "state": "skipped", "reason": "n/a: not an Unreal Engine game" },
+    { "name": "reference_lists", "version": 1, "state": "completed", "reason": "4 considered, 2 accepted, 5 definitions, 3 matched in the game" },
+    { "name": "gamemaker_events", "version": 1, "state": "skipped", "reason": "n/a: not a GameMaker game" },
+    { "name": "hook", "version": 1, "state": "completed", "reason": "native: no hook: no MOD0 header in main" },
+    { "name": "save_snapshots", "version": 1, "state": "completed", "reason": "3 snapshot(s), 4 file(s), 8 changing field(s) (3 likely noise), 5 promising" },
+    { "name": "candidates", "version": 1, "state": "completed", "reason": "7 candidate(s)" },
+    { "name": "draft", "version": 1, "state": "completed", "reason": "draft out/drafts/0100000000001000.json" },
+    { "name": "validation", "version": 1, "state": "completed", "reason": "2 record(s), 1 applied" },
+    { "name": "recommend", "version": 1, "state": "completed", "reason": "6 recommendation(s)" }
+  ],
+  "errors": [],
+  "warnings": ["Unity il2cpp game without metadata: only the any-engine finder ran", "draft schema: 2 placeholder rule(s) (path \"?\", external achievements not found in the game): fill in before use", "validation record for \"ACH_NOT_IN_GAME\" not applied: tested_on_pc needs a generated rule or hook first"],
+  "missing_prerequisites": ["romfs: an extracted RomFS folder (romfs/) for the game's own files", "unity_il2cpp: global-metadata.dat (game folder, romfs/, or global-metadata.mem.dat + .mem.build for build 0001020304050607)"],
+  "recommendations": [
+    {
+      "rank": 1,
+      "tier": 1,
+      "action": "Confirm the promising save fields with another snapshot pair (earn the achievement again, or on another save)",
+      "reason": "a field that changed once next to an event may still be unrelated progression",
+      "evidence": ["save.json @ stats.bossRush (boolean_flag)", "save.json @ stats.kills (counter)", "slot.bin @ 0x0010 (boolean_flag)", "slot.bin @ 0x0020 (counter)", "slot.bin @ 0x0038 (bitfield)"],
+      "missing": []
+    },
+    {
+      "rank": 2,
+      "tier": 2,
+      "action": "Provide global-metadata.dat for this build (romfs/, or the memory copy: - in TrophyScout from the album)",
+      "reason": "Unity il2cpp: the achievement enum and the unlock methods are only named in the metadata",
+      "evidence": ["engine marker: Unity (il2cpp)"],
+      "missing": ["global-metadata.dat"]
+    },
+    {
+      "rank": 3,
+      "tier": 2,
+      "action": "Provide a decompressed or documented export of save file enc.dat",
+      "reason": "it can't be compared as values in its current form",
+      "evidence": ["format high_entropy"],
+      "missing": ["high entropy (7.91 bits/byte): looks encrypted or compressed; needs the game's documented export or a supported decryption, so it is not read as raw values"]
+    },
+    {
+      "rank": 4,
+      "tier": 2,
+      "action": "Provide a decompressed or documented export of save file progress.gz",
+      "reason": "it can't be compared as values in its current form",
+      "evidence": ["format gzip"],
+      "missing": ["gzip-compressed: this tool links no decompressor; add the decompressed file (gzip -dc) as the snapshot"]
+    },
+    {
+      "rank": 5,
+      "tier": 3,
+      "action": "Investigate the candidate unlock functions (callers, parameters) in Ghidra",
+      "reason": "main exports achievement functions but no hook was made from them: no MOD0 header in main",
+      "evidence": ["AchievementSystem::Unlock(int) @ main+0x1234"],
+      "missing": []
+    },
+    {
+      "rank": 6,
+      "tier": 3,
+      "action": "Inspect the achievement strings and their references (cross-references in Ghidra)",
+      "reason": "the code that uses them leads to the unlock logic",
+      "evidence": ["NEW_ACHIEVEMENT_1_5 @ main .rodata+0x40C (address 0x100C)", "ACH_BOSS_RUSH @ main .rodata+0x420 (address 0x1020)", "Trophy_AllCollectibles @ main .rodata+0x42E (address 0x102E)", "ACH_SECRET_ENDING @ main .rodata+0x4F8 (address 0x10F8)", "Data_Trophy_Gold @ main .data+0x77C (address 0x2004)"],
+      "missing": []
+    }
+  ],
+  "validation": {
+    "status": "some_validated_on_switch",
+    "tests": [
+      { "kind": "switch", "achievement": "ACH_BOSS_RUSH", "result": "pass", "date": "2026-12-01", "procedure": "SYNTHETIC record for the test suite (no console involved)" },
+      { "kind": "pc", "achievement": "ACH_NOT_IN_GAME", "result": "pass", "date": "2026-12-01", "procedure": "SYNTHETIC: never generated, so it must not apply" }
+    ],
+    "pipeline_checks": [
+      { "name": "draft schema", "ok": true, "detail": "valid (2 warning(s))" }
+    ]
+  },
+  "outputs": { "draft": "out/drafts/0100000000001000.json", "draft_provenance": "out/drafts/0100000000001000.provenance.json" }
+}

@@ -18,3 +18,6 @@ title.keys
 
 # reference lists fetched from Steam / copied from trophy sites: personal use only
 lists/
+
+# Python bytecode (tests import tools/)
+__pycache__/

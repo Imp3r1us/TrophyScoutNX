@@ -1,0 +1,124 @@
+TrophyScout feasibility report (trophyscout.feasibility v1)
+Game: 0100000000001000  Test Game One  v1.0.2
+Build: 000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F
+  identified by info.txt title: Test Game One (fixture/games/0100000000001000/info.txt)
+  identified by info.txt steam_appid: 4242 (fixture/games/0100000000001000/info.txt)
+  identified by folder name: 0100000000001000 (fixture/games/0100000000001000)
+  identified by main build id: 0001020304050607 (fixture/games/0100000000001000/main_copy.nso)
+Engine: Unity (il2cpp) (confidence medium)
+
+Stages:
+  [completed] main: 5 ids, 4 texts, 4 symbols, engines: Unity (il2cpp)
+  [skipped] romfs: missing: an extracted RomFS folder (romfs/) for the game's own files
+  [skipped] unity_il2cpp: missing: global-metadata.dat (game folder, romfs/, or global-metadata.mem.dat + .mem.build for build 0001020304050607)
+  [skipped] unreal_reflection: n/a: not an Unreal Engine game
+  [completed] reference_lists: 4 considered, 2 accepted, 5 definitions, 3 matched in the game
+  [skipped] gamemaker_events: n/a: not a GameMaker game
+  [completed] hook: native: no hook: no MOD0 header in main
+  [completed] save_snapshots: 3 snapshot(s), 4 file(s), 8 changing field(s) (3 likely noise), 5 promising
+  [completed] candidates: 7 candidate(s)
+  [completed] draft: draft out/drafts/0100000000001000.json
+  [completed] validation: 2 record(s), 1 applied
+  [completed] recommend: 6 recommendation(s)
+
+warning: Unity il2cpp game without metadata: only the any-engine finder ran
+warning: draft schema: 2 placeholder rule(s) (path "?", external achievements not found in the game): fill in before use
+warning: validation record for "ACH_NOT_IN_GAME" not applied: tested_on_pc needs a generated rule or hook first
+missing: romfs: an extracted RomFS folder (romfs/) for the game's own files
+missing: unity_il2cpp: global-metadata.dat (game folder, romfs/, or global-metadata.mem.dat + .mem.build for build 0001020304050607)
+
+External lists: 4
+  [accepted] Steam 4242 Test Game One (lists-dir; file named after the title id, appid header is the game's steam_appid, title "Steam 4242 Test Game One" is the game's, 3 of its ids found in the game)
+  [rejected] another game (lists-dir; title "Test Game One" is the game's): its tid header names another title (0100000000009000)
+  [accepted] PS4 trophy list (typed by hand) (lists-dir; tid header is the title id)
+  [rejected] Steam 999 Test Game One (lists-dir; title "Test Game One" is the game's): title alone is not enough (0 ids corroborate it, 2 needed)
+
+Achievement candidates: 7
+  NEW_ACHIEVEMENT_1_5 "Fifth": external_definition_found, internal_identifier_found, generated, manual_review_required
+      observed: id-like string @ main .rodata+0x40C (address 0x100C)
+      observed: external definition @ NEW_ACHIEVEMENT_1_5 "Fifth" in Steam 4242 Test Game One + PS4 trophy list (typed by hand)
+      observed: external entry matched a game id by id @ NEW_ACHIEVEMENT_1_5
+      generated: draft rule count on "NEW_ACHIEVEMENT_1_5" @ out/drafts/0100000000001000.json: fifth
+  ACH_BOSS_RUSH "Boss Rush": external_definition_found, internal_identifier_found, candidate_save_field_found, generated, validated_on_switch
+      observed: id-like string @ main .rodata+0x420 (address 0x1020)
+      observed: external definition @ ACH_BOSS_RUSH "Boss Rush" in Steam 4242 Test Game One + PS4 trophy list (typed by hand)
+      observed: external entry matched a game id by id @ ACH_BOSS_RUSH
+      heuristic: boolean_flag bool: key "bossRush" ~ ACH_BOSS_RUSH (id) @ save.json @ stats.bossRush
+      heuristic: counter number: changed only at 02_boss (earned ACH_BOSS_RUSH), whose note names ACH_BOSS_RUSH (1 of 5 fields that changed only there) @ save.json @ stats.kills
+      heuristic: boolean_flag u8: changed only at 02_boss (earned ACH_BOSS_RUSH), whose note names ACH_BOSS_RUSH (1 of 5 fields that changed only there) @ slot.bin @ 0x0010
+      heuristic: counter u32: changed only at 02_boss (earned ACH_BOSS_RUSH), whose note names ACH_BOSS_RUSH (1 of 5 fields that changed only there) @ slot.bin @ 0x0020
+      heuristic: bitfield u8: changed only at 02_boss (earned ACH_BOSS_RUSH), whose note names ACH_BOSS_RUSH (1 of 5 fields that changed only there) @ slot.bin @ 0x0038
+      generated: draft rule count on "ACH_BOSS_RUSH" @ out/drafts/0100000000001000.json: boss_rush
+      validated: switch test 2026-12-01: SYNTHETIC record for the test suite (no console involved) @ fixture/games/0100000000001000/validation.txt
+  Trophy_AllCollectibles "Collector": external_definition_found, internal_identifier_found, generated, manual_review_required
+      observed: id-like string @ main .rodata+0x42E (address 0x102E)
+      observed: external definition @ Trophy_AllCollectibles "Collector" in Steam 4242 Test Game One + PS4 trophy list (typed by hand)
+      observed: external entry matched a game id by id @ Trophy_AllCollectibles
+      generated: draft rule count on "Trophy_AllCollectibles" @ out/drafts/0100000000001000.json: collector
+  ACH_SECRET_ENDING "Secret Ending": internal_identifier_found, generated, manual_review_required
+      observed: id-like string @ main .rodata+0x4F8 (address 0x10F8)
+      generated: draft rule count on "ACH_SECRET_ENDING" @ out/drafts/0100000000001000.json: secret_ending
+  Data_Trophy_Gold "Data Trophy Gold": internal_identifier_found, generated, manual_review_required
+      observed: id-like string @ main .data+0x77C (address 0x2004)
+      generated: draft rule count on "Data_Trophy_Gold" @ out/drafts/0100000000001000.json: data_trophy_gold
+  ACH_NOT_IN_GAME "Ghost": external_definition_found, manual_review_required
+      observed: external definition @ ACH_NOT_IN_GAME "Ghost" in Steam 4242 Test Game One + PS4 trophy list (typed by hand)
+  Platinum: external_definition_found, manual_review_required
+      observed: external definition @ "Platinum" in Steam 4242 Test Game One + PS4 trophy list (typed by hand)
+
+Hooks: 1
+  native: none (no MOD0 header in main)
+
+Save analysis: 3 snapshot(s), 4 file(s), 8 changing field(s) (3 likely noise), 5 promising
+  enc.dat [high_entropy]: high entropy (7.91 bits/byte): looks encrypted or compressed; needs the game's documented export or a supported decryption, so it is not read as raw values
+  progress.gz [gzip]: gzip-compressed: this tool links no decompressor; add the decompressed file (gzip -dc) as the snapshot
+  save.json [json]
+      stats.bossRush bool boolean_flag: false -> true -> true  ~ key "bossRush" ~ ACH_BOSS_RUSH (id)
+      stats.kills number counter: 3 -> 4 -> 4  ~ changed only at 02_boss (earned ACH_BOSS_RUSH), whose note names ACH_BOSS_RUSH (1 of 5 fields that changed only there)
+      lastSaved number timestamp_like: 1765000000 -> 1765003000 -> 1765006000
+      stats.playTime number playtime_like: 12.5 -> 40.25 -> 61.0
+  slot.bin [binary]
+      0x0010 u8 boolean_flag: 0x00 -> 0x01 -> 0x01  ~ changed only at 02_boss (earned ACH_BOSS_RUSH), whose note names ACH_BOSS_RUSH (1 of 5 fields that changed only there)
+      0x0020 u32 counter: 7 -> 8 -> 8  ~ changed only at 02_boss (earned ACH_BOSS_RUSH), whose note names ACH_BOSS_RUSH (1 of 5 fields that changed only there)
+      0x0038 u8 bitfield: 0x01 -> 0x03 -> 0x03  ~ changed only at 02_boss (earned ACH_BOSS_RUSH), whose note names ACH_BOSS_RUSH (1 of 5 fields that changed only there)
+      0x0030 u32 timestamp_like: 1765000000 -> 1765003000 -> 1765006000
+
+Next steps:
+  1. [tier 1] Confirm the promising save fields with another snapshot pair (earn the achievement again, or on another save)
+     why: a field that changed once next to an event may still be unrelated progression
+     evidence: save.json @ stats.bossRush (boolean_flag)
+     evidence: save.json @ stats.kills (counter)
+     evidence: slot.bin @ 0x0010 (boolean_flag)
+     evidence: slot.bin @ 0x0020 (counter)
+     evidence: slot.bin @ 0x0038 (bitfield)
+  2. [tier 2] Provide global-metadata.dat for this build (romfs/, or the memory copy: - in TrophyScout from the album)
+     why: Unity il2cpp: the achievement enum and the unlock methods are only named in the metadata
+     evidence: engine marker: Unity (il2cpp)
+     missing: global-metadata.dat
+  3. [tier 2] Provide a decompressed or documented export of save file enc.dat
+     why: it can't be compared as values in its current form
+     evidence: format high_entropy
+     missing: high entropy (7.91 bits/byte): looks encrypted or compressed; needs the game's documented export or a supported decryption, so it is not read as raw values
+  4. [tier 2] Provide a decompressed or documented export of save file progress.gz
+     why: it can't be compared as values in its current form
+     evidence: format gzip
+     missing: gzip-compressed: this tool links no decompressor; add the decompressed file (gzip -dc) as the snapshot
+  5. [tier 3] Investigate the candidate unlock functions (callers, parameters) in Ghidra
+     why: main exports achievement functions but no hook was made from them: no MOD0 header in main
+     evidence: AchievementSystem::Unlock(int) @ main+0x1234
+  6. [tier 3] Inspect the achievement strings and their references (cross-references in Ghidra)
+     why: the code that uses them leads to the unlock logic
+     evidence: NEW_ACHIEVEMENT_1_5 @ main .rodata+0x40C (address 0x100C)
+     evidence: ACH_BOSS_RUSH @ main .rodata+0x420 (address 0x1020)
+     evidence: Trophy_AllCollectibles @ main .rodata+0x42E (address 0x102E)
+     evidence: ACH_SECRET_ENDING @ main .rodata+0x4F8 (address 0x10F8)
+     evidence: Data_Trophy_Gold @ main .data+0x77C (address 0x2004)
+
+Validation (tests performed):
+  switch ACH_BOSS_RUSH pass 2026-12-01: SYNTHETIC record for the test suite (no console involved)
+  pc ACH_NOT_IN_GAME pass 2026-12-01: SYNTHETIC: never generated, so it must not apply
+  pipeline check draft schema: ok valid (2 warning(s))
+
+Outputs:
+  draft: out/drafts/0100000000001000.json
+  draft_provenance: out/drafts/0100000000001000.provenance.json

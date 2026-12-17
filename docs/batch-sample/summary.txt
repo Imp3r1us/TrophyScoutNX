@@ -1,0 +1,37 @@
+TrophyScout batch summary
+  discovered: 4
+  analyzed_this_run: 4
+  unchanged_or_done_earlier: 0
+  complete: 1
+  partial: 1
+  unsupported: 2
+  with_external_list: 1
+  with_candidate_hook: 0
+  with_promising_save_fields: 1
+  needing_manual_investigation: 1
+  drafts_generated: 1
+  drafts_schema_ok: 1
+  drafts_kept_reviewed: 0
+  games_with_switch_validation: 1
+  games_with_pc_tests_only: 0
+  (Categories overlap and are not comparable outcomes: a candidate hook is untested, a draft is not a working list. Only validation records count as tests.)
+
+0100000000001000  Test Game One  [Unity (il2cpp)]  analyzed
+    complete, external_list, save_evidence
+    hook finder: native
+    draft: out/drafts/0100000000001000.json (schema ok, some_validated_on_switch)
+    next: Confirm the promising save fields with another snapshot pair (earn the achievement again, or on another save)
+0100000000002000    [no engine]  analyzed
+    unsupported
+    next: Provide main as an NSO
+0100000000003000  Missing Main  [no engine]  analyzed
+    unsupported
+    next: Provide main as an NSO
+0100000000004000    [no engine]  analyzed
+    partial, manual_investigation
+    failed stages: main
+    next: Copy main again (main_copy.nso from the console, or exefs/main of a dump): it didn't parse
+
+Unsupported:
+  0100000000002000: main is not an NSO (no NSO0 magic): unsupported or corrupted
+  0100000000003000: no main (main_copy.nso, main, main.nso or exefs/main) in the folder

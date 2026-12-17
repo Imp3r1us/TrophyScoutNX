@@ -1,0 +1,88 @@
+{
+  "schema": "trophyscout.batch-summary",
+  "schema_version": 1,
+  "counts": {
+    "discovered": 4,
+    "analyzed_this_run": 4,
+    "unchanged_or_done_earlier": 0,
+    "complete": 1,
+    "partial": 1,
+    "unsupported": 2,
+    "with_external_list": 1,
+    "with_candidate_hook": 0,
+    "with_promising_save_fields": 1,
+    "needing_manual_investigation": 1,
+    "drafts_generated": 1,
+    "drafts_schema_ok": 1,
+    "drafts_kept_reviewed": 0,
+    "games_with_switch_validation": 1,
+    "games_with_pc_tests_only": 0
+  },
+  "note": "Categories overlap and are not comparable outcomes: a candidate hook is untested, a draft is not a working list. Only validation records count as tests.",
+  "games": [
+    {
+      "id": "0100000000001000",
+      "title": "Test Game One",
+      "engine_confidence": "medium",
+      "engine": "Unity (il2cpp)",
+      "run": "analyzed",
+      "categories": ["complete", "external_list", "save_evidence"],
+      "failed_stages": [],
+      "hook_finder": "native",
+      "draft": "out/drafts/0100000000001000.json",
+      "draft_schema_ok": true,
+      "validation": "some_validated_on_switch",
+      "next_step": "Confirm the promising save fields with another snapshot pair (earn the achievement again, or on another save)"
+    },
+    {
+      "id": "0100000000002000",
+      "title": "",
+      "engine_confidence": "none",
+      "engine": "",
+      "run": "analyzed",
+      "categories": ["unsupported"],
+      "failed_stages": [],
+      "hook_finder": "",
+      "draft": "",
+      "draft_schema_ok": false,
+      "validation": "not_validated",
+      "next_step": "Provide main as an NSO"
+    },
+    {
+      "id": "0100000000003000",
+      "title": "Missing Main",
+      "engine_confidence": "none",
+      "engine": "",
+      "run": "analyzed",
+      "categories": ["unsupported"],
+      "failed_stages": [],
+      "hook_finder": "",
+      "draft": "",
+      "draft_schema_ok": false,
+      "validation": "not_validated",
+      "next_step": "Provide main as an NSO"
+    },
+    {
+      "id": "0100000000004000",
+      "title": "",
+      "engine_confidence": "none",
+      "engine": "",
+      "run": "analyzed",
+      "categories": ["partial", "manual_investigation"],
+      "failed_stages": ["main"],
+      "hook_finder": "",
+      "draft": "",
+      "draft_schema_ok": false,
+      "validation": "not_validated",
+      "next_step": "Copy main again (main_copy.nso from the console, or exefs/main of a dump): it didn't parse"
+    }
+  ],
+  "unsupported": [
+    { "id": "0100000000002000", "reason": "main is not an NSO (no NSO0 magic): unsupported or corrupted" },
+    { "id": "0100000000003000", "reason": "no main (main_copy.nso, main, main.nso or exefs/main) in the folder" }
+  ],
+  "batch": "2026-12-17T16:45:42Z",
+  "tool_version": "pipeline 1.0 app 0.15.1 main:1 romfs:1 unity_il2cpp:1 unreal_reflection:1 reference_lists:1 gamemaker_events:1 hook:1 save_snapshots:1 candidates:1 draft:1 validation:1 recommend:1",
+  "input": "fixture/games",
+  "out": "out"
+}

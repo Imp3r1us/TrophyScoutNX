@@ -1,0 +1,45 @@
+TrophyScout feasibility report (trophyscout.feasibility v1)
+Game: 0100000000004000  
+Build: 000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F
+  identified by folder name: 0100000000004000 (fixture/games/0100000000004000)
+  identified by main build id: 0001020304050607 (fixture/games/0100000000004000/main.nso)
+Engine: not detected (confidence none)
+
+Stages:
+  [failed] main: NSO: Segment .text extends beyond end of NSO file (1280 > 320).
+  [skipped] romfs: missing: an extracted RomFS folder (romfs/) for the game's own files
+  [skipped] unity_il2cpp: n/a: not a Unity il2cpp game (no engine marker, no metadata)
+  [skipped] unreal_reflection: n/a: main was not analyzed
+  [completed] reference_lists: no external list for this game
+  [skipped] gamemaker_events: n/a: not a GameMaker game
+  [skipped] hook: n/a: main was not analyzed
+  [skipped] save_snapshots: missing: save snapshots (saves/<snapshot>/ in the game folder, or --saves <dir>/<id>/)
+  [completed] candidates: 0 candidate(s)
+  [skipped] draft: n/a: main was not analyzed (nothing to draft from)
+  [skipped] validation: n/a: no validation.txt: nothing recorded as tested on PC or Switch
+  [completed] recommend: 3 recommendation(s)
+
+ERROR main: NSO: Segment .text extends beyond end of NSO file (1280 > 320).
+missing: romfs: an extracted RomFS folder (romfs/) for the game's own files
+missing: save_snapshots: save snapshots (saves/<snapshot>/ in the game folder, or --saves <dir>/<id>/)
+
+External lists: 0
+
+Achievement candidates: 0
+
+Hooks: 0
+
+Next steps:
+  1. [tier 2] Copy main again (main_copy.nso from the console, or exefs/main of a dump): it didn't parse
+     why: every analyzer reads main; a truncated or damaged copy stops them all
+     evidence: main stage: NSO: Segment .text extends beyond end of NSO file (1280 > 320).
+     missing: a readable main NSO
+  2. [tier 4] Search for the PC achievement list: python tools/fetch_steam.py "<game name or Steam app id>" --tid 0100000000004000 --out <lists dir>
+     why: a PC list names the achievements and gives the ids by-name hooks and matching need
+     missing: external achievement list
+  3. [tier 4] Export save snapshots: before and after earning one achievement, plus an idle pair
+     why: save fields are an independent way to find conditions, even without a hook
+     missing: saves/<snapshot>/
+
+Validation (tests performed):
+  none recorded: nothing here is validated on PC or Switch

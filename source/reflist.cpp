@@ -272,7 +272,15 @@ bool parse(const std::string& text_in, List& out, std::string& why) {
         if (line.empty()) continue;
         if (line[0] == '#') {
             const std::string c = trim(line.substr(1));
-            if (c.compare(0, 7, "source:") == 0) out.source = trim(c.substr(7));
+            if (c.compare(0, 7, "source:") == 0) {
+                out.source = trim(c.substr(7));
+            } else {
+                const size_t colon = c.find(':');
+                const std::string k = colon == std::string::npos ? "" : trim(c.substr(0, colon));
+                if (!k.empty() && k.size() <= 24 && k.find_first_of(" \t|") == std::string::npos) {
+                    out.meta.emplace_back(lower(k), trim(c.substr(colon + 1)));
+                }
+            }
             continue;
         }
         if (line.find('|') != std::string::npos) pipes = true;
@@ -316,6 +324,13 @@ bool parse(const std::string& text_in, List& out, std::string& why) {
         return false;
     }
     return true;
+}
+
+std::string List::metaValue(const std::string& key) const {
+    for (const auto& m : meta) {
+        if (m.first == key) return m.second;
+    }
+    return "";
 }
 
 bool load(const std::string& path, List& out, std::string& why) {

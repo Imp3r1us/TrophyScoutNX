@@ -151,6 +151,11 @@ For those games the only way left is save-based rules, or rules on game state fo
   `docker run --rm -v "$PWD":/src -w /src devkitpro/devkita64 sh -c 'make clean; make -j8'` produces
   `TrophyScout.nro`. Bumping only `APP_VERSION` in the Makefile needs `make clean`.
 - Tests: `sh tests/run.sh` (host tests plus the libnx end-to-end check of the any-engine finder).
+- PC batch pipeline: `pc/` (not in the NRO), `tools/batch.sh <input> <out> [options]`. Runs the analyzers and hook
+  finders above over a folder of games through a stage registry (`pc/stages.cpp`), writes a feasibility report per game
+  (statuses per achievement candidate, evidence basis, missing prerequisites, ranked next steps), drafts that never
+  overwrite reviewed ones, save-snapshot diffs and a summary; resumes and caches by input fingerprint.
+  `docs/BATCH.md` documents it.
 - PC hook tool: `tests/hook_cli.cpp`, run as `hook_cli <main_copy.nso> <global-metadata.dat | - | record | gamemaker | native | events=FILE> <out_dir> <TID> [name] [list.txt]`.
   `tests/hook_games.sh` builds hooks for every `switch-output/work/<TID>/`.
 - Key sources:

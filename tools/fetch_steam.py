@@ -12,9 +12,15 @@ Needs no API key: the ids, names and descriptions come from the public achieveme
 the game on the Steam community site. With --key (or STEAM_API_KEY), Steam's Web API schema is
 used instead. Only the game's name or app id is sent to Steam.
 
+Provenance: the list's header records the source url (never an API key), the retrieval time (UTC), the app id,
+the title and --tid, which scout_batch (docs/BATCH.md) uses to match lists to games. Responses are cached in
+<out>/.cache/ and reused unless --refresh. A name search that returns several games and no single exact title
+stops with the candidates (exit 3) instead of picking one: pass the app id.
+
 The list is for your own use: don't commit it (lists/ is in .gitignore).
 """
 import argparse
+import datetime
 import json
 import os
 import re
@@ -31,6 +37,10 @@ def get(url):
         return r.read().decode("utf-8", "replace")
 
 
+def norm(s):
+    return " ".join(re.sub(r"[^0-9a-z]+", " ", s.lower()).split())
+
+
 def find_app(term):
     if term.isdigit():
         return int(term), None
@@ -38,12 +48,33 @@ def find_app(term):
     items = json.loads(get("https://store.steampowered.com/api/storesearch/?" + q)).get("items", [])
     if not items:
         sys.exit(f"No Steam game found for {term!r}: pass its app id instead.")
-    exact = [i for i in items if i["name"].lower() == term.lower()]
-    pick = (exact or items)[0]
-    if len(items) > 1:
-        print("Steam results:", ", ".join(f"{i['id']} {i['name']}" for i in items[:6]))
-    print(f"Using {pick['id']} {pick['name']} (pass the app id to choose another)")
-    return int(pick["id"]), pick["name"]
+    exact = [i for i in items if norm(i["name"]) == norm(term)]
+    if len(exact) == 1 or len(items) == 1:
+        pick = (exact or items)[0]
+        print(f"Using {pick['id']} {pick['name']}" + ("" if exact else " (the only search result)"))
+        return int(pick["id"]), pick["name"]
+    # Several candidates and no single exact title: ambiguous, never guessed.
+    print(f"Ambiguous: {len(items)} Steam results for {term!r} and {len(exact)} exact title match(es):", file=sys.stderr)
+    for i in items[:10]:
+        print(f"  {i['id']}  {i['name']}", file=sys.stderr)
+    print("Pass the right app id instead of the name.", file=sys.stderr)
+    sys.exit(3)
+
+
+def cached(cache, name, refresh, fetch):
+    """fetch() -> (url, achievements, title). Cached as JSON with the retrieval time."""
+    path = os.path.join(cache, name + ".json")
+    if not refresh and os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        print(f"Using the cached response from {d['retrieved']} ({path}; --refresh fetches again)")
+        return d["url"], [tuple(a) for a in d["achievements"]], d.get("title"), d["retrieved"]
+    url, achs, title = fetch()
+    retrieved = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    os.makedirs(cache, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"url": url, "retrieved": retrieved, "title": title, "achievements": achs}, f, indent=1)
+    return url, achs, title, retrieved
 
 
 def from_api(appid, key):
@@ -52,11 +83,20 @@ def from_api(appid, key):
     out = []
     for a in d.get("game", {}).get("availableGameStats", {}).get("achievements", []):
         out.append((a.get("name", ""), a.get("displayName", ""), a.get("description", ""), bool(a.get("hidden"))))
-    return out
+    # The url as recorded: without the key.
+    url = f"https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/?appid={appid}&l=english"
+    return url, out, d.get("game", {}).get("gameName")
 
 
 def from_community(appid):
-    page = get(f"https://steamcommunity.com/stats/{appid}/achievements/?l=english")
+    url = f"https://steamcommunity.com/stats/{appid}/achievements/?l=english"
+    page = get(url)
+    m = re.search(r"<title>[^<]*::\s*(.*?)\s*::[^<]*</title>", page)
+    title = m.group(1).strip() if m else None
+    return url, community_achievements(page), title
+
+
+def community_achievements(page):
     text = page.replace('\\"', '"').replace("\\\\", "\\")
     out, seen = [], set()
     for m in re.finditer(r'\{"internal_key":\d+,"api_name":.*?"groupid":\d+\}', text):
@@ -86,12 +126,18 @@ def main():
     ap.add_argument("--tid", help="Switch title id (16 hex digits): names the file <TID>.txt")
     ap.add_argument("--key", default=os.environ.get("STEAM_API_KEY"), help="Steam Web API key (optional)")
     ap.add_argument("--out", default="lists", help="output folder (default: lists)")
+    ap.add_argument("--cache", help="response cache folder (default: <out>/.cache)")
+    ap.add_argument("--refresh", action="store_true", help="fetch again even when a cached response exists")
     args = ap.parse_args()
 
     if args.tid and not re.fullmatch(r"[0-9A-Fa-f]{16}", args.tid):
         sys.exit("--tid must be 16 hex digits")
     appid, name = find_app(args.game)
-    achs = from_api(appid, args.key) if args.key else from_community(appid)
+    cache = args.cache or os.path.join(args.out, ".cache")
+    kind = "api" if args.key else "community"
+    url, achs, title, retrieved = cached(cache, f"steam_{appid}_{kind}", args.refresh,
+                                         lambda: from_api(appid, args.key) if args.key else from_community(appid))
+    name = name or title
     if not achs:
         sys.exit(f"No achievements found for Steam app {appid}.")
 
@@ -100,6 +146,11 @@ def main():
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write("# TrophyScout reference list: id | name | description | hidden\n")
         f.write(f"# source: Steam {appid}{' ' + name if name else ''}\n")
+        f.write(f"# url: {url}\n# retrieved: {retrieved}\n# appid: {appid}\n")
+        if name:
+            f.write(f"# title: {clean(name)}\n")
+        if args.tid:
+            f.write(f"# tid: {args.tid.upper()}\n")
         for api, disp, desc, hidden in achs:
             f.write(f"{clean(api)} | {clean(disp)} | {clean(desc)}{' | hidden' if hidden else ''}\n")
     print(f"{len(achs)} achievements -> {path}")
