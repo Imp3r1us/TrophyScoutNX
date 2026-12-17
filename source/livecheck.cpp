@@ -158,18 +158,33 @@ ui::ResultTab run(std::string& title) {
         }
         L.push_back("Last name passed: " + last);
     }
-    size_t on = 0;
-    std::vector<std::string> got;
-    for (const auto& a : info.achievements) {
+    size_t on = 0, probes = 0, probes_ran = 0;
+    std::vector<std::string> got, ran;
+    for (size_t i = 0; i < info.achievements.size(); ++i) {
+        const auto& a = info.achievements[i];
+        const bool probe = a.name.rfind("probe_", 0) == 0;   // events files: a guess, not an achievement
+        probes += probe;
         if (a.value < 0 || (bits[static_cast<size_t>(a.value / 8)] >> (a.value % 8) & 1) == 0) continue;
+        if (probe) {
+            ++probes_ran;
+            const std::string fn = i < info.methods.size() ? info.methods[i] : a.name;
+            ran.push_back("  ran: " + fn + "  (" + a.name.substr(6) + (a.display.empty() ? "" : ": " + a.display) + ")");
+            continue;
+        }
         ++on;
         got.push_back("  [x] " + (a.display.empty() ? a.name : a.display + "  (" + a.name + ")"));
     }
-    L.push_back(fmt("Recorded since the game started: %llu of %llu achievements", on, info.achievements.size()));
-    for (const auto& g : got) L.push_back(g);
+    if (probes < info.achievements.size()) {
+        L.push_back(fmt("Recorded since the game started: %llu of %llu achievements", on, info.achievements.size() - probes));
+        for (const auto& g : got) L.push_back(g);
+    }
+    if (probes) {
+        L.push_back(fmt("Probes (events, not unlocks) that ran: %llu of %llu", probes_ran, probes));
+        for (const auto& g : ran) L.push_back(g);
+    }
     if (calls == 0 && active) {
         L.push_back("Nothing recorded yet: earn an achievement in the game, then check again.");
-    } else if (calls && on == 0) {
+    } else if (calls && on == 0 && probes_ran == 0) {
         L.push_back("The methods ran but recorded nothing: their values or names aren't in the list.");
     }
     L.push_back("");
