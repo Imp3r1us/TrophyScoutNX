@@ -1,6 +1,7 @@
 // PC: makes the unlock hook from a copied main + global-metadata.dat, like the console app does.
 // Usage: hook_cli <main_copy.nso> <global-metadata.dat or - for Unreal> <out_dir> <TITLEID> [name] [reference list.txt]
 //        hook_cli <main_copy.nso> events=<events file> <out_dir> <TITLEID> [name] [reference list.txt]   (GameMaker)
+//        hook_cli <main_copy.nso> record <out_dir> <TITLEID> [name]                                     (GameMaker)
 #include "analyzer.h"
 #include "hook.h"
 #include "reflist.h"
@@ -29,7 +30,7 @@ int main(int argc, char** argv) {
             std::printf("events file: %s\n", why.c_str());
             return 1;
         }
-    } else if (a2 != "-") {
+    } else if (a2 != "-" && a2 != "record") {
         FILE* fp = std::fopen(argv[2], "rb");
         if (!fp) return 1;
         u8 buf[65536];
@@ -48,7 +49,9 @@ int main(int argc, char** argv) {
             if (!e.id.empty()) ids.push_back(e.id);
         }
     }
-    hook::Result r = events.empty() ? hook::make(argv[1], m, ids) : hook::makeEvents(argv[1], events);
+    hook::Result r = a2 == "record"   ? hook::makeRecord(argv[1])
+                     : events.empty() ? hook::make(argv[1], m, ids)
+                                      : hook::makeEvents(argv[1], events);
     if (r.ok && !events.empty()) {   // events files use the list's own ids
         for (auto& x : r.achievements) {
             for (const auto& y : l.entries) {
@@ -118,6 +121,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     for (const auto& h : r.hooks) {
+        if (r.record && &h != &r.hooks.front() && &h != &r.hooks.back()) continue;
         std::printf("hook %s at 0x%llX (w%u), cave 0x%llX\n", h.method.c_str(), (unsigned long long)h.address,
                     h.arg_register, (unsigned long long)h.cave);
     }

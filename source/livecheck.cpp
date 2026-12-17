@@ -5,6 +5,7 @@
 
 #include <switch.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -71,6 +72,94 @@ bool fileExists(const std::string& path) {
     return fp != nullptr;
 }
 
+// Recording hooks: u8 run counters. Each check keeps the last two snapshots (on the SD card, for this game
+// process); the events that ran since the last check but not in the interval before are the candidates.
+void recordCheck(u64 base, u64 pid, const std::string& tid, const hook::Info& info, std::vector<std::string>& L) {
+    const size_t n = info.hooks.size();
+    size_t active = 0;
+    for (size_t i = 0; i < n; ++i) {
+        u32 word = 0;
+        active += R_SUCCEEDED(readMemory(base + info.hooks[i].first, &word, sizeof(word))) && word == info.hooks[i].second;
+    }
+    L.push_back(fmt("Recording: %llu of %llu functions patched in the running game", active, n));
+    if (active == 0) {
+        L.push_back("The patch isn't applied: restart the game after installing it (Hook tab, Y twice).");
+        return;
+    }
+    std::vector<u8> cur(n, 0);
+    for (size_t at = 0; at < n; at += 0x800) {
+        readMemory(base + info.bits + at, cur.data() + at, std::min<size_t>(0x800, n - at));
+    }
+    // Snapshot file: "TSR1", pid, n, has_a, a[n], b[n].
+    const std::string path = std::string(selector::kHooksDir) + "/" + tid + "/record.snap";
+    std::vector<u8> a, b;
+    bool has_a = false;
+    if (FILE* fp = std::fopen(path.c_str(), "rb")) {
+        char magic[4] = {};
+        u64 old_pid = 0;
+        u32 old_n = 0;
+        u8 ha = 0;
+        if (std::fread(magic, 1, 4, fp) == 4 && std::memcmp(magic, "TSR1", 4) == 0 && std::fread(&old_pid, 8, 1, fp) == 1 &&
+            std::fread(&old_n, 4, 1, fp) == 1 && std::fread(&ha, 1, 1, fp) == 1 && old_pid == pid && old_n == n) {
+            a.resize(n);
+            b.resize(n);
+            if (std::fread(a.data(), 1, n, fp) == n && std::fread(b.data(), 1, n, fp) == n) {
+                has_a = ha != 0;
+            } else {
+                b.clear();
+            }
+        }
+        std::fclose(fp);
+    }
+    L.push_back("");
+    if (b.empty()) {
+        L.push_back("Snapshot taken. Go back to the game, do nothing for a few seconds, then press - again.");
+    } else {
+        std::vector<std::pair<int, size_t>> fresh;   // runs (mod 256), hook index
+        size_t ran = 0, noisy = 0;
+        for (size_t i = 0; i < n; ++i) {
+            const int d2 = static_cast<u8>(cur[i] - b[i]);
+            if (!d2) continue;
+            ++ran;
+            if (has_a && static_cast<u8>(b[i] - a[i])) {
+                ++noisy;   // ran in the interval before too: runs all the time
+                continue;
+            }
+            fresh.emplace_back(d2, i);
+        }
+        std::sort(fresh.begin(), fresh.end());
+        if (has_a) {
+            L.push_back(fmt("Since the last check %llu functions ran; %llu also ran in the interval before (left out).",
+                            ran, noisy));
+            L.push_back(fmt("Ran only since the last check: %llu  (times, mod 256)", fresh.size()));
+        } else {
+            L.push_back(fmt("Since the last check %llu functions ran (check again after doing nothing for a few", ran));
+            L.push_back("seconds to leave out the ones that run all the time):");
+        }
+        for (size_t k = 0; k < fresh.size() && k < 400; ++k) {   // fewest runs first
+            L.push_back(fmt("  %3llu  ", fresh[k].first) + info.methods[fresh[k].second]);
+        }
+        if (fresh.size() > 400) L.push_back(fmt("  ... and %llu more", fresh.size() - 400));
+        L.push_back("");
+        L.push_back("Next: do the next action, then - again; or do nothing, then - again to reset the baseline.");
+    }
+    // Keep the last two snapshots.
+    if (FILE* fp = std::fopen(path.c_str(), "wb")) {
+        const u32 n32 = static_cast<u32>(n);
+        const u8 ha = b.empty() ? 0 : 1;
+        std::fwrite("TSR1", 1, 4, fp);
+        std::fwrite(&pid, 8, 1, fp);
+        std::fwrite(&n32, 4, 1, fp);
+        std::fwrite(&ha, 1, 1, fp);
+        const std::vector<u8>& older = b.empty() ? cur : b;
+        std::fwrite(older.data(), 1, n, fp);
+        std::fwrite(cur.data(), 1, n, fp);
+        std::fclose(fp);
+    } else {
+        L.push_back("(couldn't save the snapshot in " + path + ")");
+    }
+}
+
 } // namespace
 
 ui::ResultTab run(std::string& title) {
@@ -130,6 +219,11 @@ ui::ResultTab run(std::string& title) {
     L.push_back(std::string("Patch file: ") + (fileExists(ips)      ? "installed"
                                                : fileExists(legacy) ? "installed (by GameUnlockNX)"
                                                                     : "NOT installed (Hook tab: Y twice)"));
+    if (info.record) {
+        recordCheck(meta.main_nso.base, meta.process_id, tid, info, L);
+        serviceClose(&g_srv);
+        return t;
+    }
     size_t active = 0;
     for (size_t i = 0; i < info.hooks.size(); ++i) {
         u32 word = 0;

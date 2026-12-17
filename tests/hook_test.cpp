@@ -108,6 +108,25 @@ int runHookTests() {
         HCHECK(c14[6] == 0x321A016B);   // orr  w11, w11, #0x40
         HCHECK(c14[7] == 0x3900152B);   // strb w11, [x9, #5]
     }
+    // Recording cave (Katana ZERO, first of 2000: counter byte main+0x25F64D0, entry 0x531E60).
+    {
+        const std::vector<u32> c = hook::recordCaveCode(0x146560, 0x25F64D0, 0xD104C3FF, 0x531E64);
+        const std::vector<u32> want = {0x90012589, 0x3953412A, 0x1100054A, 0x3913412A, 0xD104C3FF, 0x140FAE3C};
+        HCHECK(c == want);
+        hook::Result rr;
+        rr.ok = rr.record = true;
+        rr.build_id_full = "95242479FF9760B27C62E8D9FD4FDC8F";
+        rr.counter = rr.bits = 0x25F64D0;
+        hook::Target t;
+        t.method = "gml_Object_obj_cat_Other_24";
+        t.address = 0xF469B0;
+        t.cave = 0x146578;
+        rr.hooks.push_back(t);
+        hook::Info info;
+        std::string why;
+        HCHECK(hook::parseInfo(hook::infoText(rr), info, why) && info.record && info.hooks.size() == 1 &&
+               info.methods[0] == "gml_Object_obj_cat_Other_24" && info.bits == 0x25F64D0);
+    }
     {
         std::vector<hook::EventSpec> ev;
         std::string why;

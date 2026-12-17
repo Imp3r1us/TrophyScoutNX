@@ -48,6 +48,7 @@ struct Result {
     std::string build_id;               // first 8 bytes: TrophyNX's "builds" key
     std::string enum_name;              // the enum hooked, or "names (System.String)"
     bool by_name = false;               // string ids: achievement i = ids[i] (hash looked up in the cave)
+    bool record = false;                // recording: hook i counts its runs in the u8 at bits + i (no achievements)
     std::vector<Achievement> achievements;
     std::vector<Target> hooks;
     u64 counter = 0;                    // main offset of a u32 call counter (how often a hooked method ran)
@@ -81,6 +82,7 @@ struct Info {
     std::string build;                          // build_id_full
     u64 counter = 0, bits = 0;
     bool by_name = false;
+    bool record = false;                        // run counters (u8 at bits + hook index), not achievements
     std::vector<std::pair<u64, u32>> hooks;     // method address, the branch the patch puts there
     std::vector<std::string> methods;
     std::vector<Achievement> achievements;      // value, name, display
@@ -104,8 +106,13 @@ struct EventSpec {
 };
 bool parseEvents(const std::string& text, std::vector<EventSpec>& out, std::string& why);
 Result makeEvents(const std::string& main_nso, const std::vector<EventSpec>& events);
+// Recording, to find the events: most functions that don't run every frame (user / other events, Destroy,
+// alarms, keys, collisions, scripts, Create) each count their runs in a u8; the console's check compares them
+// between two checks.
+Result makeRecord(const std::string& main_nso);
 
 // Exposed for the tests.
+std::vector<u32> recordCaveCode(u64 cave, u64 slot, u32 displaced, u64 back);
 std::vector<u32> eventCaveCode(u64 cave, u64 counter, u64 bits, u32 bit, u32 displaced, u64 back);
 std::vector<u32> caveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, u32 limit, u32 displaced, u64 back);
 std::vector<u32> stringCaveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, const std::vector<u32>& table,

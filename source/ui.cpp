@@ -399,8 +399,8 @@ ResultTab buildHookTab(const hook::Result* r, const std::string& why, const std:
         L.push_back("Unlock hooks are made for Unity il2cpp and Unreal Engine games whose achievements");
         L.push_back("are an enum or a name passed to a method that unlocks (Cocoon: TriggerAchievementUnlock,");
         L.push_back("DQ I & II: RequestUnlockAchievement, Hollow Knight: AwardAchievement(\"KEY\")).");
-        L.push_back("GameMaker games: hooks on the game's own events, listed in");
-        L.push_back("switch/TrophyScout/events/<TID>.txt (id | gml function), then analyze again.");
+        L.push_back("GameMaker games: a recording hook (to find the events), or hooks on the events listed");
+        L.push_back("in switch/TrophyScout/events/<TID>.txt (id | gml function), then analyze again.");
         if (r) {
             L.push_back("");
             L.push_back("What was looked at:");
@@ -410,6 +410,23 @@ ResultTab buildHookTab(const hook::Result* r, const std::string& why, const std:
     }
     L.push_back(installed ? "Installed: yes  (press Y twice to uninstall)" : "Installed: no  (press Y twice to install)");
     L.push_back("Build    : " + r->build_id_full + "  (only this version of the game)");
+    if (r->record) {
+        L.push_back("");
+        L.push_back(fmt("RECORDING: %zu GameMaker events and scripts each count their runs.", r->hooks.size()));
+        L.push_back("It unlocks nothing and leaves TrophyNX's list alone: it's to find the right events.");
+        L.push_back("");
+        L.push_back("1. Install (Y twice), restart the game, go just before the moment.");
+        L.push_back("2. HOME, open TrophyScout from the album, press - on the game list (snapshot).");
+        L.push_back("3. Back in the game, do nothing for a few seconds, then - again (what always runs).");
+        L.push_back("4. Do the action (pet the cat...), then - again: the events that ran only then are listed.");
+        L.push_back("Repeat 3-4 for each achievement. Uninstall when done (Y twice).");
+        L.push_back("");
+        addWrapped(L, "Package (README + same files, for a PC): " + package_dir, 0);
+        L.push_back("");
+        L.push_back("How it was made:");
+        for (const auto& l : r->log) addWrapped(L, "  " + l, 4);
+        return t;
+    }
     L.push_back("Enum     : " + fitText(r->enum_name, 66));
     for (const auto& h : r->hooks) {
         addWrapped(L, fmt("Hooks    : %s at main+%llX, value in w%u", h.method.c_str(),

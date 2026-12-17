@@ -160,6 +160,20 @@ which bits are set, then rename the line that matched. When there's no room afte
 32 bytes), the hook code goes into an outdated script that nothing calls (a name with the word `old`, like
 `draw_sprite_recolored_old`, not a dialogue), whose entry becomes a bare `ret`.
 
+**Recording (to find the events).** Guessing events from their names doesn't work well (Katana ZERO's cat
+"user events" run whenever a cat is on screen). A GameMaker game with no events file, or one whose first
+line is `record`, gets a **recording hook** instead: about 2000 functions that don't run every frame (user /
+other events, Destroy, CleanUp, alarms, keys, collisions, scripts, Create; not Step / Draw) each count their
+runs in a byte after `.bss`. It unlocks nothing and leaves TrophyNX's list alone. Each **-** check saves a
+snapshot (`hooks/<id>/record.snap`) and lists the functions that ran since the last check but not in the
+interval before it, fewest runs first:
+
+1. install the recording hook, restart the game and go just before the moment;
+2. **-** (snapshot), back to the game, do nothing for a few seconds, **-** (what always runs);
+3. do the action, **-**: the events that ran only during the action are listed (and written to the log).
+
+Then put the event that matches in the events file (`ACH_CAT | gml_...`) and analyze again for the real hook.
+
 **Checking that it works, on the console.** Start the game, press HOME, open TrophyScout from the album
 and press **-** on the game list. Through Atmosphère's cheat service (`dmnt:cht`) it reads the running
 game's memory and shows whether the patch is applied (each hooked method's first instruction), how many

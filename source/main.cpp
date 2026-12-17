@@ -361,21 +361,39 @@ int main(int argc, char* argv[]) {
                     }
                     std::vector<hook::EventSpec> events;
                     std::string events_why;
-                    if (!events_text.empty() && !hook::parseEvents(events_text, events, events_why)) {
+                    const bool gamemaker = std::find(last_analysis.engines.begin(), last_analysis.engines.end(),
+                                                     "GameMaker") != last_analysis.engines.end();
+                    // GameMaker without an events file, or one that starts with "record": the recording hook.
+                    bool record = gamemaker && events_text.empty();
+                    {
+                        size_t b = 0;
+                        while (b < events_text.size()) {
+                            size_t e = events_text.find('\n', b);
+                            if (e == std::string::npos) e = events_text.size();
+                            std::string line = events_text.substr(b, e - b);
+                            b = e + 1;
+                            while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+                            if (line.empty() || line[0] == '#') continue;
+                            record = record || line == "record";
+                            break;
+                        }
+                    }
+                    if (!record && !events_text.empty() && !hook::parseEvents(events_text, events, events_why)) {
                         applog::write("hook: events file: %s", events_why.c_str());
                     }
                     if (!active_target.title_id) {
                         if (mf) std::fclose(mf);
                         hook_why = "not an installed game";
-                    } else if (!events.empty() && applet_mode) {
+                    } else if ((record || !events.empty()) && applet_mode) {
                         if (mf) std::fclose(mf);
                         hook_why = "needs the memory of a full app: start the homebrew from a game (hold R)";
-                    } else if (!events.empty()) {
+                    } else if (record || !events.empty()) {
                         if (mf) std::fclose(mf);
-                        ui::renderStageProgress(active_target.display_name, 6, 7, "Hooking the events file's events",
+                        ui::renderStageProgress(active_target.display_name, 6, 7,
+                                                record ? "Making a recording hook" : "Hooking the events file's events",
                                                 "GameMaker scripts and events, free space in main", 0.5,
                                                 keywords.size(), applet_mode);
-                        last_hook = hook::makeEvents(work_nso, events);
+                        last_hook = record ? hook::makeRecord(work_nso) : hook::makeEvents(work_nso, events);
                         hook_tried = true;
                         // Names from the PC list: the line's id, without probe_ and a _2.. suffix.
                         for (auto& ach : last_hook.achievements) {

@@ -1068,10 +1068,139 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
     return r;
 }
 
-// ---- GameMaker (YYC) event hooks ------------------------------------------------------------------------------
+// ---- GameMaker (YYC) event hooks and recording ------------------------------------------------------------------
 // A YYC game's scripts and object events are C++ functions, listed in main by name ({"gml_Object_obj_cat_Step_0",
 // code} pairs). Ports often drop the achievement calls, but the events that earned them are still there: an events
-// file maps achievement ids to such functions, and each hook sets its own bit when its function runs.
+// file maps achievement ids to such functions, and each hook sets its own bit when its function runs. Recording
+// hooks most of them with one 8-bit run counter each, to find which ones an action runs.
+
+namespace {
+
+struct GmFunc {
+    std::string name;
+    u64 code = 0;
+};
+
+// GameMaker's function table, sorted by code (one entry per address: identical functions can be merged).
+std::vector<GmFunc> gmTable(const Image& img) {
+    const Relocs rel(img);
+    const u64 text_end = img.text_off + img.text_size;
+    std::vector<GmFunc> table;
+    for (const auto& x : img.relative) {
+        if (x.second < img.ro_off || x.second + 4 > img.ro_off + img.ro_size) continue;
+        if (std::memcmp(&img.mem[x.second], "gml_", 4) != 0) continue;
+        const u64 code = rel.at(x.first + 8);
+        if (code <= img.text_off || code >= text_end) continue;   // .text starts at 0: 0 is no code
+        table.push_back(GmFunc{cstrAt(img, x.second, 256), code});
+    }
+    std::sort(table.begin(), table.end(), [](const GmFunc& a, const GmFunc& b) {
+        return a.code != b.code ? a.code < b.code : a.name < b.name;
+    });
+    table.erase(std::unique(table.begin(), table.end(), [](const GmFunc& a, const GmFunc& b) { return a.code == b.code; }),
+                table.end());
+    return table;
+}
+
+struct Region {
+    u64 lo = 0, hi = 0;   // where cave code may go
+    u64 dead = 0;         // a dead script's entry (becomes a bare ret), 0 after .text
+};
+
+// Room for hook code: after .text, then outdated scripts nothing calls ("old" as a word of the name, not a
+// dialogue: scripts can still be run by index, dialogues are), largest first, until `need` bytes are found.
+std::vector<Region> codeRegions(const Image& img, const std::vector<GmFunc>& table, u64 need, std::vector<std::string>& log) {
+    std::vector<Region> out;
+    const u64 text_end = img.text_off + img.text_size;
+    const u64 after = (text_end + 15) & ~15ull;
+    u64 have = 0;
+    if (img.ro_off > after + 64) {
+        out.push_back(Region{after, img.ro_off, 0});
+        have += img.ro_off - after;
+    }
+    if (have >= need) return out;
+    std::vector<std::pair<u64, u64>> branches;   // (target, source) of every b / bl
+    for (u64 a = img.text_off; a + 4 <= text_end; a += 4) {
+        const u32 w = img.rd32(a);
+        if ((w & 0x7C000000u) == 0x14000000u) branches.emplace_back(a + static_cast<u64>(branchOffset(w)), a);
+    }
+    std::sort(branches.begin(), branches.end());
+    std::vector<std::pair<u64, size_t>> dead;   // size, table index
+    for (size_t k = 0; k + 1 < table.size(); ++k) {
+        const std::string l = lower(table[k].name);
+        if (l.rfind("gml_script_", 0) != 0 || !contains(l + "_", "_old_") || contains(l, "dialogue")) continue;
+        const u64 a = table[k].code, size = table[k + 1].code - a;
+        if (size < 256) continue;
+        size_t ptrs = 0, from_outside = 0;
+        for (const auto& x : img.relative) ptrs += x.second >= a && x.second < a + size;
+        for (auto it = std::lower_bound(branches.begin(), branches.end(), std::pair<u64, u64>(a, 0));
+             it != branches.end() && it->first < a + size; ++it) {
+            from_outside += it->second < a || it->second >= a + size;
+        }
+        if (ptrs == 1 && from_outside == 0) dead.emplace_back(size, k);
+    }
+    std::sort(dead.rbegin(), dead.rend());
+    for (const auto& d : dead) {
+        if (have >= need) break;
+        const GmFunc& f = table[d.second];
+        out.push_back(Region{f.code + 16, f.code + d.first, f.code});
+        have += d.first - 16;
+        log.push_back("code in " + f.name + " (" + hexOf(d.first) + " bytes, never called)");
+    }
+    return out;
+}
+
+bool buildId(const Image& img, Result& r) {
+    int n = 32;
+    while (n > 8 && img.build_id[n - 1] == 0) --n;
+    char b[3];
+    for (int i = 0; i < n; ++i) {
+        std::snprintf(b, sizeof(b), "%02X", img.build_id[i]);
+        r.build_id_full += b;
+        if (i < 8) r.build_id += b;
+    }
+    return true;
+}
+
+// Puts each hook's cave in the regions (in order) and writes the IPS: entry branch + cave, dead entries as ret.
+// code(i, cave) gives hook i's cave code. Hooks that don't fit are dropped (fit tells how many did).
+template <typename CodeOf>
+bool placeHooks(Result& r, std::vector<Target>& targets, const std::vector<Region>& regions, CodeOf code, size_t& fit) {
+    const char magic[] = "IPS32";
+    r.ips.assign(magic, magic + 5);
+    for (const Region& g : regions) {
+        if (!g.dead) continue;
+        std::vector<u8> ret;
+        put32(ret, 0xD65F03C0u);
+        ipsRecord(r.ips, g.dead, ret);
+    }
+    size_t region = 0;
+    u64 next = regions.empty() ? 0 : regions[0].lo;
+    fit = 0;
+    for (size_t i = 0; i < targets.size(); ++i) {
+        Target& t = targets[i];
+        std::vector<u32> c = code(i, next);
+        while (region < regions.size() && next + c.size() * 4 > regions[region].hi) {
+            if (++region < regions.size()) next = regions[region].lo;
+            c = code(i, next);
+        }
+        if (region >= regions.size()) break;
+        t.cave = next;
+        next += c.size() * 4;
+        std::vector<u8> bytes;
+        for (u32 w : c) put32(bytes, w);
+        ipsRecord(r.ips, t.cave, bytes);
+        std::vector<u8> branch;
+        put32(branch, 0x14000000u | (static_cast<u32>((static_cast<s64>(t.cave) - static_cast<s64>(t.address)) / 4) & 0x3FFFFFFu));
+        ipsRecord(r.ips, t.address, branch);
+        r.hooks.push_back(t);
+        ++fit;
+    }
+    const char eof[] = "EEOF";
+    r.ips.insert(r.ips.end(), eof, eof + 4);
+    return fit > 0;
+}
+
+} // namespace
 
 std::vector<u32> eventCaveCode(u64 cave, u64 counter, u64 bits, u32 bit, u32 displaced, u64 back) {
     std::vector<u32> c;
@@ -1134,60 +1263,21 @@ Result makeEvents(const std::string& main_nso, const std::vector<EventSpec>& eve
     Result r;
     Image img;
     if (!loadImage(main_nso, img, r.why)) return r;
-    {
-        int n = 32;
-        while (n > 8 && img.build_id[n - 1] == 0) --n;
-        char b[3];
-        for (int i = 0; i < n; ++i) {
-            std::snprintf(b, sizeof(b), "%02X", img.build_id[i]);
-            r.build_id_full += b;
-            if (i < 8) r.build_id += b;
-        }
-    }
-    const u64 text_end = img.text_off + img.text_size;
-    auto inText = [&](u64 a) { return a > img.text_off && a < text_end; };   // .text starts at 0: 0 is no code
-
-    // GameMaker's function table: a name in .rodata, then its code.
-    const Relocs rel(img);
-    std::vector<std::pair<std::string, u64>> table;
-    for (const auto& x : img.relative) {
-        if (x.second < img.ro_off || x.second >= img.ro_off + img.ro_size) continue;
-        if (img.mem[x.second] != 'g' || img.mem[x.second + 1] != 'm' || img.mem[x.second + 2] != 'l' || img.mem[x.second + 3] != '_') continue;
-        const u64 code = rel.at(x.first + 8);
-        if (!inText(code)) continue;
-        table.emplace_back(cstrAt(img, x.second, 256), code);
-    }
+    buildId(img, r);
+    const std::vector<GmFunc> table = gmTable(img);
     if (table.empty()) {
         r.why = "no GameMaker function table in main (not a YYC game)";
         return r;
     }
-    std::sort(table.begin(), table.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
     r.log.push_back("GameMaker: " + std::to_string(table.size()) + " named scripts and events in main");
 
-    // Every b / bl as (target, source), for the dead code check.
-    std::vector<std::pair<u64, u64>> branches;
-    for (u64 a = img.text_off; a + 4 <= text_end; a += 4) {
-        const u32 w = img.rd32(a);
-        if ((w & 0x7C000000u) == 0x14000000u) branches.emplace_back(a + static_cast<u64>(branchOffset(w)), a);
-    }
-    std::sort(branches.begin(), branches.end());
-    auto branchesInto = [&](u64 lo, u64 hi, u64 fn_lo, u64 fn_hi) {   // into [lo, hi) from outside [fn_lo, fn_hi)
-        size_t n = 0;
-        for (auto it = std::lower_bound(branches.begin(), branches.end(), std::pair<u64, u64>(lo, 0));
-             it != branches.end() && it->first < hi; ++it) {
-            n += it->second < fn_lo || it->second >= fn_hi;
-        }
-        return n;
-    };
-
-    // The hooks.
     std::vector<Target> targets;
     std::vector<u32> bit_of;
     for (size_t i = 0; i < events.size(); ++i) {
         const EventSpec& e = events[i];
         u64 code = 0;
         for (const auto& t : table) {
-            if (t.first == e.function) code = t.second;
+            if (t.name == e.function) code = t.code;
         }
         if (!code) {
             r.log.push_back("  " + e.id + ": " + e.function + " isn't in main's function table");
@@ -1210,75 +1300,105 @@ Result makeEvents(const std::string& main_nso, const std::vector<EventSpec>& eve
         r.why = "none of the events file's functions can be hooked (see the log)";
         return r;
     }
-
     // Memory: counter + one bit per line of the events file.
-    const u64 ram_start = (img.end + 15) & ~15ull;
-    r.counter = ram_start;
-    r.bits = ram_start + 4;
+    r.counter = (img.end + 15) & ~15ull;
+    r.bits = r.counter + 4;
     if (r.bits + (events.size() + 7) / 8 > img.mapped || events.size() > 8 * 4000) {
         r.why = "no free memory after .bss for the bit array";
         return r;
     }
-
-    // Code: after .text when there's room, else in a dead old script (named *old*, called by nothing: only the
-    // name table points to it), whose entry becomes a bare ret.
-    const u64 need = 16 + targets.size() * 48;
-    u64 cave_start = (text_end + 15) & ~15ull, cave_end = img.ro_off;
-    u64 dead = 0;
-    if (cave_end < cave_start + need) {
-        for (size_t k = 0; k + 1 < table.size(); ++k) {
-            const std::string l = lower(table[k].first);
-            const u64 a = table[k].second, size = table[k + 1].second - a;
-            // "old" as a word of the name (draw_sprite_recolored_old_2), not dialogue_receptionist_oldguy:
-            // scripts can still be run by index (dialogues are), only outdated variants are safe to reuse.
-            const bool old_word = contains(l + "_", "_old_");
-            if (l.rfind("gml_script_", 0) != 0 || !old_word || contains(l, "dialogue") || size < need) continue;
-            size_t ptrs = 0;
-            for (const auto& x : img.relative) ptrs += x.second >= a && x.second < a + need;
-            if (ptrs != 1 || branchesInto(a, a + need, a, a + size) != 0) continue;
-            if (!dead || size > cave_end - cave_start) {
-                dead = a;
-                cave_start = a + 16;
-                cave_end = a + size;
-                r.log.push_back("code in " + table[k].first + " (" + hexOf(size) + " bytes, never called)");
-            }
-        }
-        if (!dead) {
-            r.why = "no free space after .text and no unused old script for the hook code";
-            return r;
-        }
+    const std::vector<Region> regions = codeRegions(img, table, targets.size() * 40, r.log);
+    size_t fit = 0;
+    placeHooks(r, targets, regions, [&](size_t i, u64 cave) {
+        return eventCaveCode(cave, r.counter, r.bits, bit_of[i], targets[i].first_instruction, targets[i].address + 4);
+    }, fit);
+    if (fit < targets.size()) {
+        r.why = "no room for the hook code (" + std::to_string(fit) + " of " + std::to_string(targets.size()) +
+                " fit): no free space after .text and not enough unused old scripts";
+        return r;
     }
-
-    const char magic[] = "IPS32";
-    r.ips.assign(magic, magic + 5);
-    if (dead) {
-        std::vector<u8> ret;
-        put32(ret, 0xD65F03C0u);
-        ipsRecord(r.ips, dead, ret);
-    }
-    u64 next = cave_start;
-    for (size_t i = 0; i < targets.size(); ++i) {
-        Target t = targets[i];
-        t.cave = next;
-        const std::vector<u32> code = eventCaveCode(t.cave, r.counter, r.bits, bit_of[i], t.first_instruction, t.address + 4);
-        next = (t.cave + code.size() * 4 + 15) & ~15ull;
-        if (next > cave_end) {
-            r.why = "not enough room for the hook code";
-            return r;
-        }
-        std::vector<u8> bytes;
-        for (u32 w : code) put32(bytes, w);
-        ipsRecord(r.ips, t.cave, bytes);
-        std::vector<u8> branch;
-        put32(branch, 0x14000000u | (static_cast<u32>((static_cast<s64>(t.cave) - static_cast<s64>(t.address)) / 4) & 0x3FFFFFFu));
-        ipsRecord(r.ips, t.address, branch);
-        r.hooks.push_back(t);
-    }
-    const char eof[] = "EEOF";
-    r.ips.insert(r.ips.end(), eof, eof + 4);
     r.enum_name = "GameMaker events";
     r.log.push_back("hooked " + std::to_string(r.hooks.size()) + " event(s); counter at main+" + hexOf(r.counter) +
                     ", bits at main+" + hexOf(r.bits));
+    r.ok = true;
+    return r;
+}
+
+std::vector<u32> recordCaveCode(u64 cave, u64 slot, u32 displaced, u64 back) {
+    std::vector<u32> c;
+    const s64 page = static_cast<s64>((slot & ~0xFFFull) - (cave & ~0xFFFull)) >> 12;
+    const u32 immlo = static_cast<u32>(page) & 3, immhi = (static_cast<u32>(page) >> 2) & 0x7FFFF;
+    const u32 lo = static_cast<u32>(slot & 0xFFF);
+    c.push_back(0x90000000u | (immlo << 29) | (immhi << 5) | 9);   // adrp x9, slot
+    c.push_back(0x39400000u | (lo << 10) | (9 << 5) | 10);         // ldrb w10, [x9, #:lo12:slot]
+    c.push_back(0x11000000u | (1 << 10) | (10 << 5) | 10);         // add  w10, w10, #1
+    c.push_back(0x39000000u | (lo << 10) | (9 << 5) | 10);         // strb w10, [x9, #:lo12:slot]
+    c.push_back(displaced);                                       // the moved instruction
+    const s64 rel = static_cast<s64>(back - (cave + c.size() * 4)) / 4;
+    c.push_back(0x14000000u | (static_cast<u32>(rel) & 0x3FFFFFFu));   // b back
+    return c;
+}
+
+Result makeRecord(const std::string& main_nso) {
+    Result r;
+    Image img;
+    if (!loadImage(main_nso, img, r.why)) return r;
+    buildId(img, r);
+    const std::vector<GmFunc> table = gmTable(img);
+    if (table.empty()) {
+        r.why = "no GameMaker function table in main (not a YYC game)";
+        return r;
+    }
+    // Events that run now and then, most telling first; not Step / Draw (every frame), PreCreate, room codes.
+    static const char* const kinds[] = {"_Other_", "_Destroy_", "_CleanUp_", "_Alarm_", "_KeyPress_", "_KeyRelease_",
+                                        "_Mouse_", "_Collision_", "_Trigger_", "gml_Script_", "_Create_"};
+    std::vector<Target> targets;
+    size_t skipped = 0;
+    for (const char* kind : kinds) {
+        for (const GmFunc& f : table) {
+            if (f.name.find(kind) == std::string::npos) continue;
+            if (std::string(kind) == "_Create_" && f.name.find("_PreCreate_") != std::string::npos) continue;
+            if (std::string(kind) == "gml_Script_" && f.name.rfind("gml_Script_", 0) != 0) continue;
+            if (contains(lower(f.name) + "_", "_old_")) continue;   // maybe the code regions
+            const u32 first = img.rd32(f.code);
+            if (pcRelative(first)) {
+                ++skipped;
+                continue;
+            }
+            bool dup = false;
+            for (const Target& t : targets) dup = dup || t.address == f.code;
+            if (dup) continue;
+            Target t;
+            t.method = f.name;
+            t.address = f.code;
+            t.first_instruction = first;
+            targets.push_back(t);
+        }
+    }
+    // Memory: one u8 run counter per hook, after .bss.
+    r.bits = (img.end + 15) & ~15ull;
+    r.counter = r.bits;
+    const size_t room = img.mapped > r.bits ? static_cast<size_t>(img.mapped - r.bits) : 0;
+    r.log.push_back("GameMaker: " + std::to_string(table.size()) + " named scripts and events, " +
+                    std::to_string(targets.size()) + " to record (" + std::to_string(skipped) +
+                    " start with a PC-relative instruction), " + std::to_string(room) + " bytes free after .bss");
+    if (targets.size() > room) targets.resize(room);
+    if (targets.empty()) {
+        r.why = "nothing to record or no free memory after .bss";
+        return r;
+    }
+    const std::vector<Region> regions = codeRegions(img, table, targets.size() * 24, r.log);
+    size_t fit = 0;
+    if (!placeHooks(r, targets, regions, [&](size_t i, u64 cave) {
+            return recordCaveCode(cave, r.bits + i, targets[i].first_instruction, targets[i].address + 4);
+        }, fit)) {
+        r.why = "no free space after .text and no unused old script for the hook code";
+        return r;
+    }
+    if (fit < targets.size()) r.log.push_back("code room for " + std::to_string(fit) + " of " + std::to_string(targets.size()));
+    r.record = true;
+    r.enum_name = "GameMaker recording";
+    r.log.push_back("recording " + std::to_string(r.hooks.size()) + " functions; u8 run counters at main+" + hexOf(r.bits));
     r.ok = true;
     return r;
 }
@@ -1339,6 +1459,13 @@ bool writeFiles(const Result& r, const std::string& dir, const std::string& titl
     readme += "Unlock hook for " + game_name + " (" + title_id + "), made by TrophyScout\n\n";
     readme += "Only for this exact version of the game: build " + r.build_id_full + ".\n";
     readme += "After a game update, make it again (the update changes the build).\n\n";
+    if (r.record) {
+        readme += "RECORDING hook (to find which events an action runs, not to unlock anything): each of the\n";
+        readme += std::to_string(r.hooks.size()) + " hooked functions counts its runs in the u8 at main+" + hexOf(r.bits) +
+                  " + its index. On the console: press - on the game list\n(the running game's check) to take a snapshot; "
+                  "check again after doing nothing for a few seconds, then after the action.\nThe events that ran only "
+                  "during the action are listed. Uninstall it when done (Hook tab, Y twice).\n\n";
+    }
     readme += "What it does: when the game unlocks an achievement it calls";
     for (const auto& h : r.hooks) readme += "\n  " + h.method;
     readme += r.by_name ? "\nwith the achievement's name. The patch makes that call look the name up in a table of the\n"
@@ -1373,6 +1500,7 @@ std::string infoText(const Result& r) {
     o += "counter " + hexOf(r.counter) + "\n";
     o += "bits " + hexOf(r.bits) + "\n";
     o += std::string("by_name ") + (r.by_name ? "1" : "0") + "\n";
+    if (r.record) o += "record 1\n";
     for (const auto& h : r.hooks) {
         const u32 branch = 0x14000000u | (static_cast<u32>((static_cast<s64>(h.cave) - static_cast<s64>(h.address)) / 4) & 0x3FFFFFFu);
         o += "hook " + hexOf(h.address) + " " + hexOf(branch) + " " + h.method + "\n";
@@ -1399,6 +1527,7 @@ bool parseInfo(const std::string& text, Info& out, std::string& why) {
         else if (key == "counter") out.counter = std::strtoull(rest.c_str(), nullptr, 0);
         else if (key == "bits") out.bits = std::strtoull(rest.c_str(), nullptr, 0);
         else if (key == "by_name") out.by_name = rest == "1";
+        else if (key == "record") out.record = rest == "1";
         else if (key == "hook") {
             char* end = nullptr;
             const u64 addr = std::strtoull(rest.c_str(), &end, 0);
@@ -1459,8 +1588,20 @@ void removeLegacy(const Result& r, const std::string& root, const std::string& t
 
 } // namespace
 
+// This exact patch (another hook for the same build, e.g. events vs recording, has the same file name).
+static bool samePatch(const std::string& path, const std::vector<u8>& ips) {
+    FILE* fp = std::fopen(path.c_str(), "rb");
+    if (!fp) return false;
+    std::vector<u8> have;
+    u8 buf[65536];
+    for (size_t n; (n = std::fread(buf, 1, sizeof(buf), fp)) > 0;) have.insert(have.end(), buf, buf + n);
+    std::fclose(fp);
+    return have == ips;
+}
+
 bool installed(const Result& r, const std::string& root, const std::string& title_id) {
-    return exists(patchPath(r, root, title_id)) || exists(legacyDir(root, title_id) + "/" + r.build_id_full + ".ips");
+    return samePatch(patchPath(r, root, title_id), r.ips) ||
+           samePatch(legacyDir(root, title_id) + "/" + r.build_id_full + ".ips", r.ips);
 }
 
 bool install(const Result& r, const std::string& root, const std::string& title_id, const std::string& game_name,
