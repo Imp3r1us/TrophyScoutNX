@@ -44,11 +44,12 @@ int runHookTests() {
     r.enum_name = "Geometric.Achievements.AchievementType";
     r.counter = 0x4790A70;
     r.bits = 0x4790A74;
-    r.achievements = {{"Moon_Cloak1", 7}, {"Game_Completed", 13}};
+    r.achievements = {{"Moon_Cloak1", 7, "Loophole Maneuvers", "Released a Moon Ancestor", true}, {"Game_Completed", 13, "", "", false}};
     const std::string list = hook::trophyList(r, "01002E700C366000", "COCOON");
     HCHECK(list.find("\"target\": \"0x80\", \"builds\": {\"5D8B61D234DCE809\": \"main+4790A74\"}") != std::string::npos);
     HCHECK(list.find("\"target\": \"0x20\", \"builds\": {\"5D8B61D234DCE809\": \"main+4790A75\"}") != std::string::npos);
-    HCHECK(list.find("\"name\": \"Moon Cloak 1\"") != std::string::npos);
+    HCHECK(list.find("\"name\": \"Loophole Maneuvers\", \"desc\": \"Released a Moon Ancestor\", \"points\": 10, \"hidden\": true,") != std::string::npos);
+    HCHECK(list.find("\"name\": \"Game Completed\"") != std::string::npos);
 
     std::printf(g_fail ? "hook: %d FAILURE(S)\n" : "hook: all checks passed\n", g_fail);
     return g_fail;

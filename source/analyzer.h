@@ -41,6 +41,14 @@ struct AchievementEnum {
     std::vector<EnumMember> members;
 };
 
+// An achievement of the same game on PC / PS4 (reference list), and what it matched in the Switch code.
+struct RefAchievement {
+    std::string id, name, desc;
+    bool hidden = false;
+    std::string found;       // enum member / id it matched, empty = not found in the Switch code
+    std::string how;         // "id", "name", "guess"
+};
+
 struct Analysis {
     bool success = false;
     std::string error;
@@ -59,6 +67,8 @@ struct Analysis {
     std::vector<FoundString> key_candidates;      // 16/24/32-char strings that look like AES keys or passwords
     std::vector<FoundSymbol> symbols;             // interesting dynamic symbols
     std::vector<AchievementEnum> achievement_enums; // complete lists, with each trophy's number
+    std::string reference_source;                 // "Steam 1497440 COCOON", empty = no reference list
+    std::vector<RefAchievement> reference;
 
     std::vector<std::string> game_files;          // game files worth a look (achievement / save / stats names)
     std::vector<std::string> game_files_notes;    // what was read from the game's files, or why not
@@ -128,6 +138,7 @@ bool isSentinelMember(const std::string& member);           // None, Max, Count,
 bool looksLikeSaveHint(const std::string& s);
 bool looksLikeKey(const std::string& s);
 std::string prettyAchievementName(const std::string& id);
+const RefAchievement* referenceFor(const Analysis& a, const std::string& found);   // null when unmatched
 std::string slugify(const std::string& s);
 
 } // namespace analyzer

@@ -4,6 +4,7 @@
 #include "exefs.h"
 #include "game_selector.h"
 #include "hook.h"
+#include "reflist.h"
 #include "nso.h"
 #include "scanner.h"
 #include "ui.h"
@@ -283,6 +284,24 @@ int main(int argc, char* argv[]) {
                 }
                 analyzer::guessReader(last_analysis);
 
+                // PC / PS4 list of the same game (tools/fetch_steam.py, or pasted): names the drafts.
+                {
+                    const std::string list_path = std::string(selector::kListsDir) + "/" + draft_id + ".txt";
+                    reflist::List ref;
+                    std::string ref_why;
+                    if (reflist::load(list_path, ref, ref_why)) {
+                        const size_t n = reflist::apply(ref, last_analysis);
+                        applog::write("reference list %s: %zu of %zu matched", ref.source.c_str(), n, ref.entries.size());
+                        last_analysis.notes.push_back("Reference list " + ref.source + ": " + std::to_string(n) + " of " +
+                                                      std::to_string(ref.entries.size()) + " matched (Achievements tab).");
+                    } else if (ref_why.rfind("no list at", 0) != 0) {
+                        applog::write("reference list %s: %s", list_path.c_str(), ref_why.c_str());
+                    } else {
+                        last_analysis.notes.push_back("No PC / PS4 list: put one in " + list_path +
+                                                      " (tools/fetch_steam.py) to name the achievements.");
+                    }
+                }
+
                 // Unity il2cpp: unlock hook (exefs patch + TrophyNX memory list) from main + global-metadata.dat.
                 last_hook = hook::Result();
                 hook_tried = false;
@@ -310,6 +329,13 @@ int main(int argc, char* argv[]) {
                         std::fclose(mf);
                         last_hook = hook::make(work_nso, metadata);
                         hook_tried = true;
+                        for (auto& ach : last_hook.achievements) {
+                            if (const RefAchievement* r = analyzer::referenceFor(last_analysis, ach.name)) {
+                                ach.display = r->name;
+                                ach.desc = r->desc;
+                                ach.hidden = r->hidden;
+                            }
+                        }
                         for (const auto& l : last_hook.log) applog::write("hook: %s", l.c_str());
                         if (last_hook.ok) {
                             hook_game = active_target.title_name.empty() ? active_target.display_name : active_target.title_name;

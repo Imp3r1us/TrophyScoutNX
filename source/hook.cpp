@@ -463,7 +463,7 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata) {
     r.ips.insert(r.ips.end(), eof, eof + 4);
 
     r.enum_name = best_enum;
-    for (const auto& m : best_members) r.achievements.push_back(Achievement{m.name, m.value});
+    for (const auto& m : best_members) r.achievements.push_back(Achievement{m.name, m.value, std::string(), std::string(), false});
     r.log.push_back("hooked " + std::to_string(r.hooks.size()) + " method(s); counter at main+" + hexOf(r.counter) +
                     ", bits at main+" + hexOf(r.bits));
     r.ok = true;
@@ -486,7 +486,7 @@ std::string trophyList(const Result& r, const std::string& title_id, const std::
     std::vector<std::string> ids;
     for (size_t i = 0; i < r.achievements.size(); ++i) {
         const Achievement& a = r.achievements[i];
-        const std::string pretty = analyzer::prettyAchievementName(a.name);
+        const std::string pretty = a.display.empty() ? analyzer::prettyAchievementName(a.name) : a.display;
         std::string id = analyzer::slugify(a.name);
         for (int n = 2; std::find(ids.begin(), ids.end(), id) != ids.end(); ++n) id = analyzer::slugify(a.name) + "_" + std::to_string(n);
         ids.push_back(id);
@@ -494,7 +494,8 @@ std::string trophyList(const Result& r, const std::string& title_id, const std::
         std::snprintf(addr, sizeof(addr), "main+%llX", static_cast<unsigned long long>(r.bits + static_cast<u64>(a.value) / 8));
         std::snprintf(mask, sizeof(mask), "0x%X", 1u << (a.value % 8));
         o += std::string(i ? "," : "") + "\n  {\"id\": \"" + jsonEscape(id) + "\", \"name\": \"" + jsonEscape(pretty) +
-             "\", \"desc\": \"\", \"points\": 10,\n   \"rule\": {\"type\": \"memory\", \"value_type\": \"u8\", \"cmp\": \"&\", "
+             "\", \"desc\": \"" + jsonEscape(a.desc) + "\", \"points\": 10," + (a.hidden ? " \"hidden\": true," : "") +
+             "\n   \"rule\": {\"type\": \"memory\", \"value_type\": \"u8\", \"cmp\": \"&\", "
              "\"target\": \"" + mask + "\", \"builds\": {\"" + r.build_id + "\": \"" + addr + "\"}},\n"
              "   \"_enum_value\": " + std::to_string(a.value) + "}";
     }

@@ -321,6 +321,24 @@ std::vector<std::string> il2cppStrings(const std::vector<u8>& m, std::string& wh
 }
 
 
+size_t addAchievementEnums(const std::vector<Il2cppEnum>& enums, const std::string& where, Analysis& a) {
+    size_t kept = 0;
+    for (const auto& e : enums) {
+        if (!analyzer::isAchievementEnumName(e.name) && !analyzer::isAchievementEnumName(e.ns)) continue;
+        AchievementEnum ae;
+        ae.name = e.ns.empty() ? e.name : e.ns + "." + e.name;
+        ae.where = where;
+        for (const auto& mbr : e.members) {
+            if (!analyzer::isSentinelMember(mbr.name)) ae.members.push_back(mbr);
+        }
+        if (ae.members.size() >= 2 && a.achievement_enums.size() < 32) {
+            a.achievement_enums.push_back(std::move(ae));
+            ++kept;
+        }
+    }
+    return kept;
+}
+
 std::vector<Il2cppEnum> il2cppEnums(const std::vector<u8>& m, std::string& why) {
     std::vector<Il2cppEnum> out;
     il2cpp::Metadata md;
@@ -447,20 +465,7 @@ void scanGameFiles(const GameFiles& gf, Analysis& a, const std::function<void(do
         // Enums named after achievements (TrophyId, AchievementType...): the complete list, with numbers.
         std::string ewhy;
         const auto enums = il2cppEnums(m, ewhy);
-        size_t kept = 0;
-        for (const auto& e : enums) {
-            if (!analyzer::isAchievementEnumName(e.name) && !analyzer::isAchievementEnumName(e.ns)) continue;
-            AchievementEnum ae;
-            ae.name = e.ns.empty() ? e.name : e.ns + "." + e.name;
-            ae.where = where;
-            for (const auto& mbr : e.members) {
-                if (!analyzer::isSentinelMember(mbr.name)) ae.members.push_back(mbr);
-            }
-            if (ae.members.size() >= 2 && a.achievement_enums.size() < 32) {
-                a.achievement_enums.push_back(std::move(ae));
-                ++kept;
-            }
-        }
+        const size_t kept = addAchievementEnums(enums, where, a);
         a.game_files_notes.push_back("Unity il2cpp: " + std::to_string(enums.size()) + " enums, " +
                                      std::to_string(kept) + " named after achievements" +
                                      (ewhy.empty() ? "" : " (" + ewhy + ")"));

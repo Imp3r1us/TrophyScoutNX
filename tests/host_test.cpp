@@ -14,6 +14,7 @@ static int failures = 0;
 int runNcaTests();
 int runEngineTests();
 int runHookTests();
+int runReflistTests();
 
 #define CHECK(cond)                                                          \
     do {                                                                     \
@@ -169,6 +170,7 @@ int main(int argc, char** argv) {
     failures += runNcaTests();
     failures += runEngineTests();
     failures += runHookTests();
+    failures += runReflistTests();
     std::printf(failures ? "%d FAILURE(S)\n" : "all checks passed\n", failures);
     return failures ? 1 : 0;
 }

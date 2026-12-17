@@ -26,6 +26,8 @@ struct Il2cppEnum {
 };
 // Every enum type of an il2cpp metadata file (versions 24-31): name and constant value of each member.
 std::vector<Il2cppEnum> il2cppEnums(const std::vector<u8>& metadata, std::string& why);
+// Keeps the enums named after achievements (sentinels left out) in a.achievement_enums; returns how many.
+size_t addAchievementEnums(const std::vector<Il2cppEnum>& enums, const std::string& where, Analysis& a);
 
 // Exposed for the tests.
 std::vector<std::string> il2cppStrings(const std::vector<u8>& metadata, std::string& why);

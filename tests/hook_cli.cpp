@@ -1,6 +1,8 @@
 // PC: makes the unlock hook from a copied main + global-metadata.dat, like the console app does.
-// Usage: hook_cli <main_copy.nso> <global-metadata.dat> <out_dir> <TITLEID> [name]
+// Usage: hook_cli <main_copy.nso> <global-metadata.dat> <out_dir> <TITLEID> [name] [reference list.txt]
+#include "analyzer.h"
 #include "hook.h"
+#include "reflist.h"
 
 #include <cstdio>
 #include <string>
@@ -17,7 +19,31 @@ int main(int argc, char** argv) {
     u8 buf[65536];
     for (size_t n; (n = std::fread(buf, 1, sizeof(buf), fp)) > 0;) m.insert(m.end(), buf, buf + n);
     std::fclose(fp);
-    const hook::Result r = hook::make(argv[1], m);
+    hook::Result r = hook::make(argv[1], m);
+    if (r.ok && argc > 6) {
+        reflist::List l;
+        std::string why;
+        if (!reflist::load(argv[6], l, why)) {
+            std::printf("%s\n", why.c_str());
+            return 1;
+        }
+        Analysis a;
+        AchievementEnum e;
+        e.name = r.enum_name;
+        for (const auto& x : r.achievements) e.members.push_back(EnumMember{x.name, x.value});
+        a.achievement_enums.push_back(e);
+        std::printf("%s: %zu of %zu matched\n", l.source.c_str(), reflist::apply(l, a), l.entries.size());
+        for (auto& x : r.achievements) {
+            if (const RefAchievement* ref = analyzer::referenceFor(a, x.name)) {
+                x.display = ref->name;
+                x.desc = ref->desc;
+                x.hidden = ref->hidden;
+                std::printf("  %-22s = %s (%s)\n", x.name.c_str(), ref->name.c_str(), ref->how.c_str());
+            } else {
+                std::printf("  %-22s : not in the list\n", x.name.c_str());
+            }
+        }
+    }
     for (const auto& l : r.log) std::printf("%s\n", l.c_str());
     if (!r.ok) {
         std::printf("no hook: %s\n", r.why.c_str());

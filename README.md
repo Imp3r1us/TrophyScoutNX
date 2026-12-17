@@ -61,6 +61,36 @@ are read in English only; `steam_api.dll` and other third-party libraries are sk
 At most 768 MB of game files are read per game. Engine API names (`achievement_post_score`,
 `psn_unlock_trophy`) and lock / mutex "unlock" messages are not counted as achievements.
 
+## PC / PS4 achievement lists
+
+The Switch code rarely holds the achievements' real names, but the same game on PC or PS4 has a public
+list, and its Steam ids are often the very names in the Switch code. Give TrophyScout that list and it
+matches each entry to what it found (enum values, ids), then uses the real names and descriptions in the
+draft, the hook's TrophyNX list, the report and the Achievements tab. Entries it can't find are added to
+the draft as "not found in the Switch code", so you see what's left to cover.
+
+Steam (no API key needed; only the game's name or app id is sent to Steam):
+
+    python tools/fetch_steam.py "COCOON" --tid 01002E700C366000
+
+then copy `lists/01002E700C366000.txt` to `sdmc:/switch/TrophyScout/lists/` and analyse the game again.
+`--key` (or `STEAM_API_KEY`) uses Steam's Web API instead of the community page.
+
+PS4 or anything else: write `sdmc:/switch/TrophyScout/lists/<TID>.txt` yourself, one achievement a line:
+
+    # source: PS4 trophy list
+    id | name | description | hidden     (Steam style: the id is optional, "hidden" too)
+    name | description                  (no id)
+
+A file without any `|` is read as name / description line pairs, as copied from a trophy page.
+
+Matches are "id" (same id, ignoring case, separators and ACH_ / TROPHY_ prefixes), "name" (the found id
+spells the name) or "guess" (same words, abbreviations allowed: `ACH_CLK_MOON_4` ~ `Moon_Cloak4`, with
+equal numbers). Guesses are marked `(?)` on the console: check them. COCOON: all 17 Steam achievements
+match its 18 Switch values (the 18th, `Moon_Bullet3`, isn't on Steam).
+
+Fetched lists are for your own use: `lists/` is in `.gitignore`.
+
 ## Unlock hooks (Unity il2cpp games)
 
 Some games keep no trace of their achievements in the save: on Switch the unlock goes to a platform

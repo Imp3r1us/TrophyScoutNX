@@ -1,21 +1,29 @@
 // PC check: runs the console's analyzer on a copied main (work/<TID>/main_copy.nso) and writes the same report
-// the Switch writes (main only; the game files need the console). Usage: analyze_main <main.nso> <out_dir> <TID>
+// the Switch writes (main only; the game files need the console).
+// Usage: analyze_main <main.nso> <out_dir> <TID> [--meta <global-metadata.dat>] [--ref <list.txt>]
 #include "analyzer.h"
 #include "engines.h"
 #include "nso.h"
+#include "reflist.h"
 
 #include <cstdio>
 #include <string>
 #include <vector>
 
-// analyze_main --metadata <global-metadata.dat>: every enum, achievement ones first.
-static int dumpEnums(const char* path) {
-    FILE* fp = std::fopen(path, "rb");
-    if (!fp) return 1;
+static std::vector<u8> readAll(const char* path) {
     std::vector<u8> m;
+    FILE* fp = std::fopen(path, "rb");
+    if (!fp) return m;
     u8 buf[65536];
     for (size_t n; (n = std::fread(buf, 1, sizeof(buf), fp)) > 0;) m.insert(m.end(), buf, buf + n);
     std::fclose(fp);
+    return m;
+}
+
+// analyze_main --metadata <global-metadata.dat>: every enum, achievement ones first.
+static int dumpEnums(const char* path) {
+    const std::vector<u8> m = readAll(path);
+    if (m.empty()) return 1;
     std::string why;
     const auto enums = engines::il2cppEnums(m, why);
     std::printf("%s: %zu enums%s%s\n", path, enums.size(), why.empty() ? "" : ": ", why.c_str());
@@ -46,6 +54,21 @@ int main(int argc, char** argv) {
     Analysis a = analyzer::analyze(bin, layout);
     std::remove(bin.c_str());
     analyzer::guessReader(a);
+    for (int i = 4; i + 1 < argc; i += 2) {
+        const std::string opt = argv[i];
+        if (opt == "--meta") {
+            std::string why;
+            engines::addAchievementEnums(engines::il2cppEnums(readAll(argv[i + 1]), why), "global-metadata.dat", a);
+        } else if (opt == "--ref") {
+            reflist::List l;
+            std::string why;
+            if (!reflist::load(argv[i + 1], l, why)) {
+                std::fprintf(stderr, "%s\n", why.c_str());
+                return 1;
+            }
+            std::printf("%s: %zu of %zu matched\n", l.source.c_str(), reflist::apply(l, a), l.entries.size());
+        }
+    }
     std::string err;
     analyzer::writeReport(out + "/" + tid + "_analysis.txt", tid, tid, layout, a, err);
     analyzer::writeTrophyDraft(out + "/" + tid + ".json", tid, tid, a, err);

@@ -243,6 +243,12 @@ std::vector<ResultTab> buildResultTabs(const GameTarget& target,
         L.push_back(fmt("Enum     : %s, %zu achievements with their numbers (Achievements tab)", fitText(e.name, 40).c_str(),
                         e.members.size()));
     }
+    if (!a.reference_source.empty()) {
+        size_t matched = 0;
+        for (const auto& r : a.reference) matched += !r.found.empty();
+        L.push_back(fmt("Ref list : %s, %zu of %zu matched in the Switch code", fitText(a.reference_source, 36).c_str(),
+                        matched, a.reference.size()));
+    }
     L.push_back(fmt("Symbols  : %zu (%zu imported, %zu exported functions), %zu of interest",
                     a.symbols_total, a.symbols_imported, a.functions_exported, a.symbols.size()));
     L.push_back(fmt("Keywords : %zu match(es)%s", scan_res.matches.size(), scan_res.truncated ? " (capped)" : ""));
@@ -275,8 +281,10 @@ std::vector<ResultTab> buildResultTabs(const GameTarget& target,
         ach.lines.push_back(fmt("-- enum %s: %zu (complete list, with numbers) --", fitText(e.name, 40).c_str(),
                                 e.members.size()));
         for (const auto& m : e.members) {
-            ach.lines.push_back(fmt("%6lld  ", static_cast<long long>(m.value)) + fitText(m.name, 44) + "  -> " +
-                                fitText(analyzer::prettyAchievementName(m.name), 22));
+            const RefAchievement* r = analyzer::referenceFor(a, m.name);
+            ach.lines.push_back(fmt("%6lld  ", static_cast<long long>(m.value)) + fitText(m.name, 34) + "  -> " +
+                                (r ? fitText(r->name, 26) + (r->how == "guess" ? " (?)" : "")
+                                   : fitText(analyzer::prettyAchievementName(m.name), 26)));
         }
         ach.lines.push_back("");
     }
@@ -285,6 +293,15 @@ std::vector<ResultTab> buildResultTabs(const GameTarget& target,
     for (const auto& s : a.achievement_ids) {
         ach.lines.push_back(where(s) + "  " + fitText(s.text, 46) + "  -> " +
                             fitText(analyzer::prettyAchievementName(s.text), 18));
+    }
+    if (!a.reference_source.empty()) {
+        ach.lines.push_back("");
+        ach.lines.push_back("-- reference list: " + fitText(a.reference_source, 40) + " (? = guessed match) --");
+        for (const auto& r : a.reference) {
+            ach.lines.push_back(fitText(r.id.empty() ? r.name : r.id, 24) + "  " + fitText(r.name, 26) + "  " +
+                                (r.found.empty() ? std::string("NOT FOUND")
+                                                 : fitText(r.found, 20) + (r.how == "guess" ? " (?)" : "")));
+        }
     }
     if (!a.achievement_strings.empty()) {
         ach.lines.push_back("");
@@ -406,7 +423,8 @@ ResultTab buildHookTab(const hook::Result* r, const std::string& why, const std:
     L.push_back("");
     L.push_back(fmt("%zu achievements:", r->achievements.size()));
     for (const auto& a : r->achievements) {
-        L.push_back(fmt("  %4lld  %s", static_cast<long long>(a.value), fitText(a.name, 70).c_str()));
+        L.push_back(fmt("  %4lld  %s", static_cast<long long>(a.value), fitText(a.name, 30).c_str()) +
+                    (a.display.empty() ? "" : "  " + fitText(a.display, 40)));
     }
     L.push_back("");
     L.push_back("How it was found:");

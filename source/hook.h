@@ -34,6 +34,9 @@ struct Target {
 struct Achievement {
     std::string name;        // enum member
     s64 value = 0;
+    std::string display;     // from the PC / PS4 reference list, when it matched
+    std::string desc;
+    bool hidden = false;
 };
 
 struct Result {

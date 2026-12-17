@@ -94,6 +94,12 @@ std::string jsonEscape(const std::string& s) {
     return out;
 }
 
+// ' "_ref": "ACH_X (guess)",' for a draft entry matched to the reference list.
+std::string refNote(const RefAchievement* r) {
+    if (!r) return std::string();
+    return " \"_ref\": \"" + jsonEscape(r->id.empty() ? r->name : r->id) + " (" + r->how + ")\",";
+}
+
 std::string demangle(const char* raw) {
     if (!raw || raw[0] != '_' || raw[1] != 'Z') return raw ? raw : "";
     int status = 0;
@@ -831,6 +837,18 @@ bool writeReport(const std::string& path,
         for (const auto& m : e.members) std::fprintf(fp, "  %6lld  %s\n", static_cast<long long>(m.value), m.name.c_str());
     }
 
+    if (!a.reference_source.empty()) {
+        size_t matched = 0;
+        for (const auto& r : a.reference) matched += !r.found.empty();
+        std::fprintf(fp, "\nReference list: %s (%zu of %zu matched in the Switch code)\n", a.reference_source.c_str(),
+                     matched, a.reference.size());
+        std::fprintf(fp, "------------------------------------------------------------------------\n");
+        for (const auto& r : a.reference) {
+            std::fprintf(fp, "  %-24s %-32s %s\n", r.id.c_str(), r.name.c_str(),
+                         r.found.empty() ? "NOT FOUND" : (r.found + " (" + r.how + ")").c_str());
+        }
+    }
+
     std::fprintf(fp, "\nGame files\n----------\n");
     for (const auto& n : a.game_files_notes) std::fprintf(fp, "- %s\n", n.c_str());
     if (!a.game_files.empty()) std::fprintf(fp, "Files named after achievements / stats / saves (size, path):\n");
@@ -876,6 +894,13 @@ bool writeReport(const std::string& path,
         return false;
     }
     return true;
+}
+
+const RefAchievement* referenceFor(const Analysis& a, const std::string& found) {
+    for (const auto& r : a.reference) {
+        if (!r.found.empty() && r.found == found) return &r;
+    }
+    return nullptr;
 }
 
 bool writeTrophyDraft(const std::string& path,
@@ -927,7 +952,8 @@ bool writeTrophyDraft(const std::string& path,
     for (const auto& e : a.achievement_enums) {
         for (const auto& m : e.members) {
             enum_members.insert(m.name);
-            const std::string pretty = prettyAchievementName(m.name);
+            const RefAchievement* ref = referenceFor(a, m.name);
+            const std::string pretty = ref ? ref->name : prettyAchievementName(m.name);
             const std::string base = slugify(pretty);
             std::string id = base;
             for (int n = 2; !ids.insert(id).second; ++n) id = base + "_" + std::to_string(n);
@@ -935,17 +961,20 @@ bool writeTrophyDraft(const std::string& path,
                          "%s\n  {\n"
                          "   \"id\": \"%s\",\n"
                          "   \"name\": \"%s\",\n"
-                         "   \"desc\": \"\",\n"
-                         "   \"points\": 10,\n"
+                         "   \"desc\": \"%s\",\n"
+                         "   \"points\": 10,%s\n"
                          "   \"rule\": {\"type\": \"count\", \"path\": \"%s\", \"target\": 1},\n"
-                         "   \"_draft\": \"maybe\",\n"
+                         "   \"_draft\": \"maybe\",%s\n"
                          "   \"_enum\": \"%s\",\n"
                          "   \"_value\": %lld\n"
                          "  }",
                          emitted ? "," : "",
                          jsonEscape(id).c_str(),
                          jsonEscape(pretty).c_str(),
+                         ref ? jsonEscape(ref->desc).c_str() : "",
+                         ref && ref->hidden ? " \"hidden\": true," : "",
                          jsonEscape(m.name).c_str(),
+                         refNote(ref).c_str(),
                          jsonEscape(e.name).c_str(),
                          static_cast<long long>(m.value));
             ++emitted;
@@ -955,27 +984,52 @@ bool writeTrophyDraft(const std::string& path,
     for (size_t i = 0; i < a.achievement_ids.size(); ++i) {
         const FoundString& s = a.achievement_ids[i];
         if (enum_members.count(s.text)) continue;
-        const std::string base = slugify(prettyAchievementName(s.text));
+        const RefAchievement* ref = referenceFor(a, s.text);
+        const std::string pretty = ref ? ref->name : prettyAchievementName(s.text);
+        const std::string base = slugify(pretty);
         std::string id = base;
         for (int n = 2; !ids.insert(id).second; ++n) id = base + "_" + std::to_string(n);
         std::fprintf(fp,
                      "%s\n  {\n"
                      "   \"id\": \"%s\",\n"
                      "   \"name\": \"%s\",\n"
-                     "   \"desc\": \"\",\n"
-                     "   \"points\": 10,\n"
+                     "   \"desc\": \"%s\",\n"
+                     "   \"points\": 10,%s\n"
                      "   \"rule\": {\"type\": \"count\", \"path\": \"%s\", \"target\": 1},\n"
-                     "   \"_draft\": \"maybe\",\n"
+                     "   \"_draft\": \"maybe\",%s\n"
                      "   \"_api\": \"%s\",\n"
                      "   \"_found_at\": \"%s %s\"\n"
                      "  }",
                      emitted ? "," : "",
                      jsonEscape(id).c_str(),
-                     jsonEscape(prettyAchievementName(s.text)).c_str(),
+                     jsonEscape(pretty).c_str(),
+                     ref ? jsonEscape(ref->desc).c_str() : "",
+                     ref && ref->hidden ? " \"hidden\": true," : "",
                      jsonEscape(s.text).c_str(),
+                     refNote(ref).c_str(),
                      jsonEscape(s.text).c_str(),
                      jsonEscape(s.segment).c_str(),
                      hex(s.address).c_str());
+        ++emitted;
+    }
+    // 3. Achievements of the reference list found nowhere in the Switch code: still to find (or cut on Switch).
+    for (const auto& r : a.reference) {
+        if (!r.found.empty()) continue;
+        const std::string base = slugify(r.name);
+        std::string id = base;
+        for (int n = 2; !ids.insert(id).second; ++n) id = base + "_" + std::to_string(n);
+        std::fprintf(fp,
+                     "%s\n  {\n"
+                     "   \"id\": \"%s\",\n"
+                     "   \"name\": \"%s\",\n"
+                     "   \"desc\": \"%s\",\n"
+                     "   \"points\": 10,%s\n"
+                     "   \"rule\": {\"type\": \"count\", \"path\": \"?\", \"target\": 1},\n"
+                     "   \"_draft\": \"not found in the Switch code\",\n"
+                     "   \"_ref\": \"%s\"\n"
+                     "  }",
+                     emitted ? "," : "", jsonEscape(id).c_str(), jsonEscape(r.name).c_str(), jsonEscape(r.desc).c_str(),
+                     r.hidden ? " \"hidden\": true," : "", jsonEscape(r.id).c_str());
         ++emitted;
     }
     std::fprintf(fp, "%s]\n}\n", emitted ? "\n " : "");

@@ -4,11 +4,16 @@
 set -e
 out=/tmp/tscout
 mkdir -p "$out"
-g++ -std=c++17 -O2 -Wall -Wextra -Isource tests/hook_cli.cpp source/hook.cpp source/il2cpp.cpp source/analyzer.cpp \
+g++ -std=c++17 -O2 -Wall -Wextra -Isource tests/hook_cli.cpp source/hook.cpp source/il2cpp.cpp source/analyzer.cpp source/reflist.cpp \
     source/nso.cpp -o "$out/hook_cli"
 for d in switch-output/work/*/; do
     tid=$(basename "$d")
     [ -s "$d/main_copy.nso" ] && [ -s "$d/global-metadata.dat" ] || continue
     echo "######## $tid"
-    "$out/hook_cli" "$d/main_copy.nso" "$d/global-metadata.dat" "switch-output/hooks/$tid" "$tid" || true
+    ref=switch-output/lists/$tid.txt   # tools/fetch_steam.py --tid $tid --out switch-output/lists
+    if [ -s "$ref" ]; then
+        "$out/hook_cli" "$d/main_copy.nso" "$d/global-metadata.dat" "switch-output/hooks/$tid" "$tid" "$tid" "$ref" || true
+    else
+        "$out/hook_cli" "$d/main_copy.nso" "$d/global-metadata.dat" "switch-output/hooks/$tid" "$tid" || true
+    fi
 done

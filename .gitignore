@@ -15,3 +15,6 @@ switch-output/
 *.keys
 prod.keys
 title.keys
+
+# reference lists fetched from Steam / copied from trophy sites: personal use only
+lists/
