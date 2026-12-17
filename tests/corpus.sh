@@ -9,6 +9,8 @@
 #   app     what the console app does for that engine (Unity: methods, Unreal: enum or FName, GameMaker:
 #           achievement script else recording, native: the any-engine search)
 #   native  the any-engine search (makeNative), whatever the engine: shows what the generic layer finds
+#   record  the recording hook (an events file whose first line is "record"): how many functions named
+#           like events it counts, without a list only; the console then shows which ones run
 #
 # Usage (from the repo, in devkitpro/devkita64):
 #   sh tests/corpus.sh /corpus            table, then the differences with the baseline
@@ -35,7 +37,11 @@ run() {   # tid list path mode [list file]
     else log=$("$BIN" "$CORPUS/$tid/main_copy.nso" "$mode" "$dir" "$tid" x 2>&1 || true); fi
     hooks=$(printf '%s\n' "$log" | sed -n 's/^hook \(.*\) at \(0x[0-9A-F]*\) (\(w[0-9]*\)).*/\2 \3/p' | sort | tr '\n' ' ' | sed 's/ $//')
     count=$(printf '%s\n' "$log" | sed -n 's/^\([0-9]*\) achievements of \(.*\), ips.*/\1 \2/p' | head -1)
-    if [ -n "$hooks" ]; then
+    if [ -n "$hooks" ] && [ "$path" = record ]; then
+        n=$(printf '%s\n' "$log" | sed -n 's/^recording \([0-9]*\) functions.*/\1/p' | head -1)
+        first=$(printf '%s\n' "$log" | sed -n 's/^hook \(.*\) at 0x.*/\1/p' | head -3 | tr '\n' ',' | sed 's/,$//')
+        echo "$tid|$list|$path|hook: $n functions|$first..." >> "$RESULTS"
+    elif [ -n "$hooks" ]; then
         echo "$tid|$list|$path|hook: $count|$hooks" >> "$RESULTS"
     else
         why=$(printf '%s\n' "$log" | sed -n 's/^no hook: //p' | head -1 | cut -c1-110)
@@ -60,6 +66,10 @@ for d in "$CORPUS"/*/; do
         run "$tid" $list app "$app" "$lf"
         [ "$app" = native ] || run "$tid" $list native native "$lf"
     done
+    case $engine in
+        unity) run "$tid" nolist record "record+$d/global-metadata.dat" ;;
+        *) run "$tid" nolist record record ;;
+    esac
 done
 
 # The table, with names.

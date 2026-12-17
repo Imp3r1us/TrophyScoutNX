@@ -214,8 +214,8 @@ and Feline Persuasion were recorded as they were earned, with the name the game 
 ids as string objects. The hook follows them to the unlock function; when the PC list doesn't match, the ids
 are read from the game itself (TowerFall: its 18 ids, even though the port emptied the unlock function).
 
-**Recording outside GameMaker (0.15.10):** an events file whose first line is `record` also works for
-Unity and Unreal games. It records the game's methods / Blueprint functions whose names sound like events
+**Recording outside GameMaker (0.15.10, every engine since 0.15.14):** an events file whose first line is
+`record` also works for Unity, Unreal, C# ports and native games that ship their function names. It records the game's methods / Blueprint functions whose names sound like events
 (boss, defeat, complete, collect, unlock...), as many as main has room for.
 
 **Recording (to find the events).** Guessing events from their names doesn't work well (Katana ZERO's cat

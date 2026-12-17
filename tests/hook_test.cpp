@@ -244,6 +244,26 @@ int runHookTests() {
         HCHECK(!hook::parseEvents("# nothing\n", ev, why));
     }
 
+    {   // Name rules (judged on the corpus table, tests/corpus.sh): each case is a mistake seen in a real game.
+        HCHECK(hook::eventScore("OnBossDefeated") > 0 && hook::eventScore("HandleChallengeSuccess") > 0);
+        HCHECK(hook::eventScore("Achievement_Completed") > hook::eventScore("FinishDialog"));   // strong over weak
+        HCHECK(hook::eventScore("OnMontageBlendingOut") == 0);    // "ending" inside Blending
+        HCHECK(hook::eventScore("BPF_CancelPendingActions") == 0);   // "ending" inside Pending
+        HCHECK(hook::eventScore("ActivateQuestionView") == 0);    // "quest" inside Question
+        HCHECK(hook::eventScore("BPF_IsProgressionRewardUnlocked") == 0 && hook::eventScore("GetReward") == 0);
+        HCHECK(hook::eventScore("Quests_Completed") > 0 && hook::eventScore("BossKilled") > 0);
+        HCHECK(hook::libraryScope("FMOD::Output") && hook::libraryScope("OT::Ligature") && hook::libraryScope("CAkLEngine") &&
+               !hook::libraryScope("ChallengeManager"));
+        HCHECK(hook::queryName("IsAchievementUnlocked") && hook::queryName("hasTrophy") && !hook::queryName("UnlockAchievement") &&
+               !hook::queryName("island"));
+        HCHECK(hook::spareWord("CheatManager.LogPlayerFields") && hook::spareWord("DebugDrawCross") && hook::spareWord("RunTests"));
+        HCHECK(!hook::spareWord("TouchScreenTextEditorEventHandler") && !hook::spareWord("LatestSave") &&
+               !hook::spareWord("Contest"));
+        HCHECK(hook::unsafeToEmpty("CheckFlagAcquired") && hook::unsafeToEmpty(".cctor") && hook::unsafeToEmpty("OnRenderImage") &&
+               hook::unsafeToEmpty("Internal_GetNodeDataFromManaged") && hook::unsafeToEmpty("ToString") &&
+               !hook::unsafeToEmpty("LogPlayerFields"));
+    }
+
     std::printf(g_fail ? "hook: %d FAILURE(S)\n" : "hook: all checks passed\n", g_fail);
     return g_fail;
 }

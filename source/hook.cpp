@@ -7,11 +7,13 @@
 #include <algorithm>
 #include <map>
 #include <set>
+#include <unordered_set>
 #include <unordered_map>
 #include <cstdint>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
 #include <memory>
 #include <sys/stat.h>
@@ -1737,9 +1739,38 @@ struct Region {
     u64 dead = 0;         // a dead script's entry (becomes a bare ret), 0 after .text
 };
 
+}  // namespace
+
+// Debug, Cheat, Test or Dbg as a whole word of the name (DebugDraw, CheatManager, Tests; not TextEditor, Latest).
+bool spareWord(const std::string& name) {
+    const std::string l = lower(name);
+    for (const char* w : {"debug", "cheat", "test", "dbg"}) {
+        const size_t n = std::strlen(w);
+        for (size_t at = l.find(w); at != std::string::npos; at = l.find(w, at + 1)) {
+            const bool starts = at == 0 || !std::isalpha(static_cast<unsigned char>(name[at - 1])) ||
+                                (name[at] >= 'A' && name[at] <= 'Z');
+            const size_t e = at + n;
+            const bool ends = e >= name.size() || !(name[e] >= 'a' && name[e] <= 'z') ||
+                              (name[e] == 's' && (e + 1 >= name.size() || !(name[e + 1] >= 'a' && name[e + 1] <= 'z')));
+            if (starts && ends) return true;
+        }
+    }
+    return false;
+}
+
+namespace {
+
+// A debug / cheat / editor / test function that may give its bytes to hook code: its name, and how many pointers
+// may refer to it (a Unity method's table entry: 1; native code: 0, a vtable entry would mean hidden calls).
+struct SpareName {
+    std::string name;
+    size_t pointers = 0;
+};
+
 // Room for hook code: after .text, then outdated scripts nothing calls ("old" as a word of the name, not a
 // dialogue: scripts can still be run by index, dialogues are), largest first, until `need` bytes are found.
-std::vector<Region> codeRegions(const Image& img, const std::vector<GmFunc>& table, u64 need, std::vector<std::string>& log) {
+std::vector<Region> codeRegions(const Image& img, const std::vector<GmFunc>& table, u64 need, std::vector<std::string>& log,
+                                const std::map<u64, SpareName>* names = nullptr) {
     std::vector<Region> out;
     const u64 text_end = img.text_off + img.text_size;
     const u64 after = (text_end + 15) & ~15ull;
@@ -1776,6 +1807,50 @@ std::vector<Region> codeRegions(const Image& img, const std::vector<GmFunc>& tab
         out.push_back(Region{f.code + 16, f.code + d.first, f.code});
         have += d.first - 16;
         log.push_back("code in " + f.name + " (" + hexOf(d.first) + " bytes, never called)");
+    }
+    if (have >= need || !names || names->empty()) return out;
+    // Any engine with names (Unity methods, C# port methods, native symbols, Unreal functions): debug, cheat,
+    // editor and test functions nothing branches to and at most one pointer refers to (a method table's). A
+    // function ends where the next named one or the next branch target starts. Its entry becomes a ret, so a call
+    // nobody expected returns at once.
+    std::vector<u64> starts;
+    for (const auto& n : *names) starts.push_back(n.first);
+    for (const auto& b : branches) starts.push_back(b.first);
+    std::vector<u64> ptr_targets;
+    for (const auto& x : img.relative) {
+        if (x.second >= img.text_off && x.second < text_end) ptr_targets.push_back(x.second);
+    }
+    std::sort(ptr_targets.begin(), ptr_targets.end());
+    starts.insert(starts.end(), ptr_targets.begin(), ptr_targets.end());   // functions only pointed to start too
+    std::sort(starts.begin(), starts.end());
+    starts.erase(std::unique(starts.begin(), starts.end()), starts.end());
+    std::vector<std::tuple<u64, u64, std::string>> spare;   // size, start, name
+    for (const auto& n : *names) {
+        if (!spareWord(n.second.name)) continue;
+        const u64 a = n.first;
+        if (a < img.text_off || a >= text_end) continue;
+        auto next = std::upper_bound(starts.begin(), starts.end(), a);
+        const u64 end = next == starts.end() ? text_end : *next;
+        if (end - a < 256 || end - a > 0x100000) continue;
+        // The last instruction before the next start must end the function (ret or b): no fall-through.
+        const u32 last = img.rd32(end - 4);
+        if (last != 0xD65F03C0u && (last & 0xFC000000u) != 0x14000000u && last != 0xD503201Fu) continue;
+        size_t from_outside = 0;
+        for (auto it = std::lower_bound(branches.begin(), branches.end(), std::pair<u64, u64>(a, 0));
+             it != branches.end() && it->first < end; ++it) {
+            from_outside += it->second < a || it->second >= end;
+        }
+        const size_t ptrs = static_cast<size_t>(std::lower_bound(ptr_targets.begin(), ptr_targets.end(), end) -
+                                                std::lower_bound(ptr_targets.begin(), ptr_targets.end(), a));
+        if (from_outside == 0 && ptrs <= n.second.pointers) spare.emplace_back(end - a, a, n.second.name);
+    }
+    std::sort(spare.rbegin(), spare.rend());
+    for (const auto& sp : spare) {
+        if (have >= need) break;
+        const u64 size = std::get<0>(sp), a = std::get<1>(sp);
+        out.push_back(Region{a + 16, a + size, a});
+        have += size - 16;
+        log.push_back("code in " + std::get<2>(sp) + " (" + hexOf(size) + " bytes, debug code never called)");
     }
     return out;
 }
@@ -2102,29 +2177,107 @@ std::vector<u32> recordCaveCode(u64 cave, u64 slot, u32 displaced, u64 back) {
 }
 
 // Names that sound like a moment worth an achievement (for recording outside GameMaker).
-static int eventScore(const std::string& name) {
+int eventScore(const std::string& name) {
     const std::string l = lower(name);
-    static const char* const words[] = {"achiev", "troph", "unlock", "complete", "finish", "clear", "defeat", "kill",
-                                        "victory", "win", "boss", "collect", "reward", "ending", "credits", "chapter",
-                                        "quest", "mission", "levelup", "level_up", "rankup", "discover", "obtain",
-                                        "acquire", "pickup", "craft", "purchase", "buy", "solve", "rescue", "death",
-                                        "die", "score", "record", "stage", "secret", "perfect", "milestone", "progress"};
-    int score = 0;
-    for (const char* w : words) score += contains(l, w) ? 1 : 0;
+    // Strong words name a moment worth an achievement; weak ones often name engine chores (Kill a sprite, Clear a
+    // cache, Finish a load), so they only order names that have nothing better.
+    static const char* const strong[] = {"achiev", "troph", "complete", "defeat", "victory", "boss",
+                                         "collect", "reward", "ending", "credits", "chapter", "quest", "mission",
+                                         "levelup", "level_up", "rankup", "discover", "rescue", "secret", "milestone",
+                                         "progress", "challenge", "medal", "badge"};
+    static const char* const weak[] = {"unlock", "finish", "kill", "win", "score", "stage", "perfect", "death", "die",
+                                       "obtain", "acquire", "pickup", "craft", "purchase", "buy", "solve", "record"};
     static const char* const not_words[] = {"update", "tick", "draw", "render", "get_", "set_", "<", "ctor", "debug",
                                             "editor", "test", "serializ", "tostring", "equals", "hash", "compare",
                                             "dispose", "finalize", "invoke", "callback", "anim", "sound", "audio",
-                                            "ui", "button", "hover", "tooltip", "cheat", "isunlocked", "iscomplete"};
+                                            "ui", "button", "hover", "tooltip", "cheat", "isunlocked", "iscomplete",
+                                            "sublock", "cache", "cursor", "buffer", "thread", "request", "emitter",
+                                            "sprite", "particle", "fade", "garbage", "texture", "shader", "mesh", "mouse",
+                                            "notification", "client", "server", "voice", "permission", "physics",
+                                            "montage", "input", "resources", "renderer", "vertex", "index", "kernel",
+                                            "archive", "drive", "uuid", "lockmanager", "gamelocks", "controls"};
     for (const char* w : not_words) {
         if (contains(l, w)) return 0;
     }
-    if (l.rfind("is", 0) == 0 || l.rfind("has", 0) == 0 || l.rfind("can", 0) == 0 || l.rfind("get", 0) == 0) return 0;
+    // Questions, also behind a Blueprint / Unreal prefix (BPF_IsUnlocked, K2_GetReward).
+    std::string q = l;
+    for (const char* pre : {"bpf_", "bpe_", "bp_", "k2_", "ue_"}) {
+        if (q.rfind(pre, 0) == 0) q = q.substr(std::strlen(pre));
+    }
+    for (const char* pre : {"is", "has", "can", "get", "should", "was", "query", "check"}) {
+        const size_t n = std::strlen(pre);
+        const size_t at = l.size() - q.size() + n;   // the next character in the name
+        if (q.rfind(pre, 0) == 0 && (at >= name.size() || !(name[at] >= 'a' && name[at] <= 'z'))) return 0;
+    }
+    // A word starts a word of the name (CamelCase, _ or ::): "Ending" in OnEnding, not in OnBlendingOut / Pending.
+    // All-lowercase names have no word starts to check.
+    bool camel = false;
+    for (char ch : name) camel = camel || (ch >= 'A' && ch <= 'Z');
+    // Short words must also end a word (Quest, Quests, not Question; Boss, Bosses), stems may go on (Achievement).
+    static const char* const whole[] = {"quest", "win", "die", "buy", "boss", "ending", "score", "stage", "kill", "death",
+                                        "medal", "badge", "reward", "credits"};
+    auto ends = [&](size_t at) {
+        auto lower_at = [&](size_t i) { return i < name.size() && name[i] >= 'a' && name[i] <= 'z'; };
+        if (!lower_at(at)) return true;
+        for (const char* tail : {"s", "es", "ed", "ing"}) {
+            const size_t n = std::strlen(tail);
+            if (l.compare(at, n, tail) == 0 && !lower_at(at + n)) return true;
+        }
+        return false;
+    };
+    auto has = [&](const char* w) {
+        bool must_end = false;
+        for (const char* x : whole) must_end = must_end || std::strcmp(x, w) == 0;
+        for (size_t at = l.find(w); at != std::string::npos; at = l.find(w, at + 1)) {
+            const char before = at ? name[at - 1] : '_';
+            const bool starts = !camel || (name[at] >= 'A' && name[at] <= 'Z') ||
+                                !((before >= 'a' && before <= 'z') || (before >= 'A' && before <= 'Z'));
+            if (starts && (!must_end || !camel || ends(at + std::strlen(w)))) return true;
+        }
+        return false;
+    };
+    int score = 0;
+    for (const char* w : strong) score += has(w) ? 3 : 0;
+    for (const char* w : weak) score += has(w) ? 1 : 0;
     return score;
 }
 
+// Library code that never holds a game's achievements (scopes / prefixes of native symbols).
+bool libraryScope(const std::string& scope) {
+    const std::string l = lower(scope);
+    for (const char* w : {"fmod", "wwise", "ak::", "havok", "hk", "physx", "px", "bink", "std::", "nn::", "sce", "rapidjson",
+                          "lua", "curl", "ssl", "imgui", "box2d", "bullet", "freetype", "png", "zlib", "visibility", "bsp",
+                          "navmesh", "resource", "particle", "sprite", "thread", "errorstack", "allocator", "memory",
+                          "ot::", "hb_", "icu", "eadp", "blaze", "eastl", "oodle", "crypto", "steam", "epic", "eos",
+                          "mono", "il2cpp", "spine", "fbx", "json", "xml", "http", "socket", "net::", "cak", "ionic", "zip",
+                          "newtonsoft", "sirenix", "dotween", "rewired", "fmodunity", "cinemachine", "tmpro", "pathfinding",
+                          "microsoft", "system."}) {
+        if (l.rfind(w, 0) == 0 || contains(l, (std::string("::") + w).c_str())) return true;
+    }
+    return false;
+}
+
 // Unity / Unreal recording: methods and UFUNCTIONs named like events, best first, one u8 counter each.
+static std::map<u64, std::string> managedMethodNames(const Image& img);
+
+// A name whose function returns something, or that the runtime calls by itself: never spare room.
+bool unsafeToEmpty(const std::string& method) {
+    const std::string l = lower(method);
+    for (const char* p : {"get", "is", "has", "try", "can", "should", "find", "to", "create", "make", "load", "check",
+                          "parse", "compute", "calc", "count", "<"}) {
+        if (l.rfind(p, 0) == 0) return true;
+    }
+    if (method.size() > 2 && l.compare(0, 2, "on") == 0 && method[2] >= 'A' && method[2] <= 'Z') return true;   // messages
+    for (const char* w : {"ctor", "tostring", "equals", "hashcode", "compare", "invoke", "operator", "clone", "dispose",
+                          "finalize", "awake", "start", "onenable", "ondisable", "update", "ongui", "ondestroy", "internal",
+                          "callback", "handler"}) {
+        if (contains(l, w)) return true;
+    }
+    return false;
+}
+
 static void recordTargets(const Image& img, const std::vector<u8>& metadata, std::vector<Target>& targets, std::string& what,
-                          std::vector<std::string>& log) {
+                          std::vector<std::string>& log, std::map<u64, SpareName>& names) {
     std::vector<std::pair<int, Target>> scored;
     const u64 text_end = img.text_off + img.text_size;
     il2cpp::Metadata md;
@@ -2157,8 +2310,24 @@ static void recordTargets(const Image& img, const std::vector<u8>& metadata, std
             const il2cpp::MethodDef m = md.method(i);
             if ((m.flags & 0x400) || m.declaring_type < 0) continue;   // abstract
             const int score = eventScore(m.name);
-            if (!score) continue;
             const il2cpp::TypeDef t = md.type(static_cast<size_t>(m.declaring_type));
+            const std::string tf = t.full();
+            const bool engine = tf.rfind("UnityEngine.", 0) == 0 || tf.rfind("Unity.", 0) == 0 || tf.rfind("System.", 0) == 0;
+            const bool spare = (spareWord(t.name) || spareWord(m.name)) && !(m.flags & 0x40) && !engine &&
+                               !unsafeToEmpty(m.name);   // not virtual, not called by the engine, returns nothing
+            if (spare) {   // room for hook code (codeRegions), when nothing calls it
+                u64 at = 0;
+                if (by_index) {
+                    if (m.method_index >= 0 && static_cast<u32>(m.method_index) < global.count) at = img.rd64(global.pointers + m.method_index * 8ull);
+                } else {
+                    const Module& mod = moduleOf(md.imageOfType(m.declaring_type));
+                    const u32 row = m.token & 0xFFFFFF;
+                    if (row && row <= mod.count) at = img.rd64(mod.pointers + (row - 1) * 8ull);
+                }
+                if (at && uses[at] == 1) names.emplace(at, SpareName{t.full() + "." + m.name, 1});
+            }
+            if (!score) continue;
+            if (libraryScope(t.full()) || libraryScope(m.name)) continue;
             if (eventScore(t.name) == 0 && (contains(lower(t.name), "ui") || t.name.find('<') != std::string::npos)) continue;
             const std::string image = md.imageOfType(m.declaring_type);
             if (image.rfind("Unity", 0) == 0 || image.rfind("System", 0) == 0 || image.rfind("mscorlib", 0) == 0 ||
@@ -2192,13 +2361,63 @@ static void recordTargets(const Image& img, const std::vector<u8>& metadata, std
             const std::string name = cstrAt(img, x.second, 120);
             bool ident = name.size() >= 4;
             for (char ch : name) ident = ident && identChar(ch);
-            if (!ident) continue;
+            if (!ident) continue;   // (Unreal functions never give room: Blueprints call them by name)
             const int score = eventScore(name);
             if (!score || !readsX1(img, code) || !movable(img.rd32(code))) continue;
             Target tg;
             tg.method = name;
             tg.address = code;
             tg.first_instruction = img.rd32(code);
+            scored.push_back({score, tg});
+        }
+    }
+    if (scored.empty() && metadata.empty()) {
+        // C# ports without metadata (MonoGame BRUTE): the runtime's method table names the methods.
+        const std::map<u64, std::string> managed = managedMethodNames(img);
+        for (const auto& m : managed) {
+            if (spareWord(m.second) && !unsafeToEmpty(m.second)) names.emplace(m.first, SpareName{m.second, 0});
+        }
+        for (const auto& m : managed) {
+            const int score = eventScore(m.second);
+            if (!score || libraryScope(m.second) || m.first < img.text_off || m.first >= text_end || !movable(img.rd32(m.first))) continue;
+            Target tg;
+            tg.method = m.second;
+            tg.address = m.first;
+            tg.first_instruction = img.rd32(m.first);
+            scored.push_back({score, tg});
+        }
+        if (!scored.empty()) what = "C# methods";
+    }
+    if (scored.empty() && metadata.empty()) {
+        // Native games that ship their symbols (C++ ports often export every function): functions whose names
+        // sound like events (Mission::Complete, Player::DefeatBoss...), when something calls them.
+        what = "native functions";
+        std::unordered_set<u64> called;   // bl targets
+        for (u64 a = img.text_off; a + 4 <= text_end; a += 4) {
+            const u32 w = img.rd32(a);
+            if ((w & 0xFC000000u) == 0x94000000u) called.insert(a + static_cast<u64>(branchOffset(w)));
+        }
+        for (u64 o = img.dynsym; img.dynsym_size && o + 24 <= img.dynsym + img.dynsym_size; o += 24) {
+            const u32 name = img.rd32(o);
+            const u8 info = img.mem.size() > o + 4 ? img.mem[o + 4] : 0;
+            const u64 value = img.rd64(o + 8);
+            if ((info & 0xF) != 2 || value <= img.text_off || value >= text_end || name >= img.dynstr_size) continue;
+            NativeName n;
+            if (!demangleFirst(cstrAt(img, img.dynstr + name, 512), n)) continue;
+            const std::string full = n.scope.empty() ? n.name : n.scope + "::" + n.name;
+            if (spareWord(full) && !unsafeToEmpty(n.name)) names.emplace(value, SpareName{full, 0});
+            const std::string ls = lower(n.scope);
+            if (libraryScope(n.scope) || libraryScope(n.name) || contains(ls, "screen") || contains(ls, "menu") ||
+                contains(ls, "hud") || contains(ls, "widget") || contains(ls, "debug")) continue;
+            int score = eventScore(n.name);
+            if (score && !n.scope.empty() && eventScore(n.scope + "_" + n.name) == 0) score = 0;   // Renderer::Texture::Unlock
+            if (score) score += eventScore(n.scope) / 3;   // ChallengeManager::Complete over Swoosh::Complete
+            if (!score) continue;
+            if (!movable(img.rd32(value)) || !called.count(value)) continue;
+            Target tg;
+            tg.method = full;
+            tg.address = value;
+            tg.first_instruction = img.rd32(value);
             scored.push_back({score, tg});
         }
     }
@@ -2220,7 +2439,8 @@ Result makeRecord(const std::string& main_nso, const std::vector<u8>& metadata) 
     if (table.empty()) {
         std::vector<Target> targets;
         std::string what;
-        recordTargets(img, metadata, targets, what, r.log);
+        std::map<u64, SpareName> names;   // named functions that may give room for hook code (debug ones)
+        recordTargets(img, metadata, targets, what, r.log, names);
         r.bits = (img.end + 15) & ~15ull;
         r.counter = r.bits;
         const size_t room = img.mapped > r.bits ? static_cast<size_t>(img.mapped - r.bits) : 0;
@@ -2233,7 +2453,7 @@ Result makeRecord(const std::string& main_nso, const std::vector<u8>& metadata) 
             r.why = "nothing to record (no " + what + " named like events) or no free memory after .bss";
             return r;
         }
-        const std::vector<Region> regions = codeRegions(img, table, targets.size() * 24, r.log);
+        const std::vector<Region> regions = codeRegions(img, table, targets.size() * 24, r.log, &names);
         size_t fit = 0;
         if (!placeHooks(r, targets, regions, [&](size_t i, u64 cave) {
                 return recordCaveCode(cave, r.bits + i, targets[i].first_instruction, targets[i].address + 4);
@@ -2679,7 +2899,7 @@ static std::map<u64, std::string> managedMethodNames(const Image& img) {
 }
 
 // A name that asks rather than does: IsAchievementUnlocked, HasTrophy, GetAchievement...
-static bool queryName(const std::string& name) {
+bool queryName(const std::string& name) {
     const std::string l = lower(name);
     for (const char* p : {"is", "has", "get", "can", "check", "show", "display", "draw", "render", "load", "save", "reset",
                           "clear", "lock", "should", "was", "did", "count", "find"}) {
