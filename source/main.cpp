@@ -448,9 +448,24 @@ int main(int argc, char* argv[]) {
                         } else {
                             applog::write("hook: none: %s", last_hook.why.c_str());
                         }
-                    } else if (applet_mode) {
+                    } else if (applet_mode && [&] {
+                                   // Room in an applet: main's segments (no .bss) plus the metadata, up to 160 MB.
+                                   NsoHeader h {};
+                                   u64 need = 0;
+                                   if (FILE* nf = std::fopen(work_nso.c_str(), "rb")) {
+                                       if (std::fread(&h, sizeof(h), 1, nf) == 1)
+                                           need = static_cast<u64>(h.data.memory_offset) + h.data.decompressed_size;
+                                       std::fclose(nf);
+                                   }
+                                   if (mf && std::fseek(mf, 0, SEEK_END) == 0) {
+                                       need += static_cast<u64>(std::ftell(mf));
+                                       std::fseek(mf, 0, SEEK_SET);
+                                   }
+                                   applog::write("hook: needs about %llu MB", static_cast<unsigned long long>(need >> 20));
+                                   return need == 0 || need > (160ull << 20);
+                               }()) {
                         if (mf) std::fclose(mf);
-                        hook_why = "needs the memory of a full app: start the homebrew from a game (hold R)";
+                        hook_why = "this game's main is too big for the album's memory: start the homebrew from a game (hold R)";
                     } else {
                         ui::renderStageProgress(active_target.display_name, 6, 7, "Looking for an unlock hook",
                                                 "achievement enum, unlocking methods, free space in main", 0.5,

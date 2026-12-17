@@ -67,7 +67,8 @@ u32 le32(const u8* p) { return p[0] | (p[1] << 8) | (p[2] << 16) | (static_cast<
 // A Unity game's global-metadata.dat, as il2cpp loaded it: the copy in the RomFS can be the base game's (the
 // update's RomFS can't always be read), which doesn't match the update's main. Its header: magic, version, then
 // (offset, size) pairs up to the first offset; the file ends at the furthest pair.
-bool dumpMetadata(u32 version, const std::string& out_path, std::string& note) {
+bool dumpMetadata(u32 version, const std::string& out_path, std::string& note, bool& none) {
+    none = false;
     constexpr size_t kChunk = 0x100000;
     std::vector<u8> buf(kChunk + 0x200);
     u64 best_at = 0, best_size = 0;
@@ -106,6 +107,7 @@ bool dumpMetadata(u32 version, const std::string& out_path, std::string& note) {
         addr = next;
     }
     if (!best_size) {
+        none = true;
         note = fmt("No il2cpp global-metadata.dat found in the game's memory (%llu regions read).", regions, 0);
         return false;
     }
@@ -279,18 +281,22 @@ ui::ResultTab run(std::string& title) {
     } else {
         romfs_md.clear();
     }
-    const std::string mem_md = work + "/global-metadata.mem.dat", mem_txt = work + "/global-metadata.mem.txt";
+    // The marker (build, " none" when the game has no metadata); 0.14.1 wrote a wrong .txt one: not read.
+    const std::string mem_md = work + "/global-metadata.mem.dat", mem_txt = work + "/global-metadata.mem.build";
     // Known Unity (the RomFS copy): its version. Otherwise any version, looked for once per build (a game that
     // isn't Unity has none: the marker says so and the next checks skip the search).
     const bool unity = romfs_md.size() == 8 && le32(reinterpret_cast<const u8*>(romfs_md.data())) == 0xFAB11BAFu;
     if (readText(mem_txt).compare(0, 32, build.substr(0, 32)) != 0) {
         std::string note;
         L.push_back("");
-        const bool got = dumpMetadata(unity ? le32(reinterpret_cast<const u8*>(romfs_md.data()) + 4) : 0, mem_md, note);
         selector::ensureDirectoryRecursive(work);
-        if (FILE* fp = std::fopen(mem_txt.c_str(), "wb")) {
-            std::fputs((build + (got ? "" : " none")).c_str(), fp);
-            std::fclose(fp);
+        bool none = false;
+        const bool got = dumpMetadata(unity ? le32(reinterpret_cast<const u8*>(romfs_md.data()) + 4) : 0, mem_md, note, none);
+        if (got || none) {   // not after a read or write error: the next check tries again
+            if (FILE* fp = std::fopen(mem_txt.c_str(), "wb")) {
+                std::fputs((build + (got ? "" : " none")).c_str(), fp);
+                std::fclose(fp);
+            }
         }
         L.push_back(note);
         if (got) L.push_back("Analyze the game again (TrophyScout as a full app: hold R on a game) to make its hook with it.");
