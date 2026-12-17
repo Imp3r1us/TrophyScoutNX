@@ -2,6 +2,7 @@
 // Usage: hook_cli <main_copy.nso> <global-metadata.dat or - for Unreal> <out_dir> <TITLEID> [name] [reference list.txt]
 //        hook_cli <main_copy.nso> events=<events file> <out_dir> <TITLEID> [name] [reference list.txt]   (GameMaker)
 //        hook_cli <main_copy.nso> record <out_dir> <TITLEID> [name]                                     (GameMaker)
+//        hook_cli <main_copy.nso> gamemaker <out_dir> <TITLEID> [name] [reference list.txt]   (achievement script, else record)
 #include "analyzer.h"
 #include "hook.h"
 #include "reflist.h"
@@ -30,7 +31,7 @@ int main(int argc, char** argv) {
             std::printf("events file: %s\n", why.c_str());
             return 1;
         }
-    } else if (a2 != "-" && a2 != "record") {
+    } else if (a2 != "-" && a2 != "record" && a2 != "gamemaker") {
         FILE* fp = std::fopen(argv[2], "rb");
         if (!fp) return 1;
         u8 buf[65536];
@@ -50,6 +51,7 @@ int main(int argc, char** argv) {
         }
     }
     hook::Result r = a2 == "record"   ? hook::makeRecord(argv[1])
+                     : a2 == "gamemaker" ? hook::makeGameMaker(argv[1], ids)
                      : events.empty() ? hook::make(argv[1], m, ids)
                                       : hook::makeEvents(argv[1], events);
     if (r.ok && !events.empty()) {   // events files use the list's own ids

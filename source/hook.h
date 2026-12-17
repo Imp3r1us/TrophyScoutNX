@@ -110,8 +110,13 @@ Result makeEvents(const std::string& main_nso, const std::vector<EventSpec>& eve
 // alarms, keys, collisions, scripts, Create) each count their runs in a u8; the console's check compares them
 // between two checks.
 Result makeRecord(const std::string& main_nso);
+// GameMaker without an events file: the game's own achievement script hooked by name when there is one
+// (trigger_steam_achievement("ACH_CAT"): the string's FNV-1a looked up in the names' table), else recording.
+Result makeGameMaker(const std::string& main_nso, const std::vector<std::string>& string_ids);
+u32 bytesHash(const std::string& s);   // FNV-1a over the bytes (GameMaker strings)
 
 // Exposed for the tests.
+std::vector<u32> gmStringCaveCode(u64 cave, u64 counter, u64 bits, const std::vector<u32>& table, u32 displaced, u64 back);
 std::vector<u32> recordCaveCode(u64 cave, u64 slot, u32 displaced, u64 back);
 std::vector<u32> eventCaveCode(u64 cave, u64 counter, u64 bits, u32 bit, u32 displaced, u64 back);
 std::vector<u32> caveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, u32 limit, u32 displaced, u64 back);

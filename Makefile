@@ -24,7 +24,7 @@ INCLUDES	:= source
 
 APP_TITLE	:= TrophyScout
 APP_AUTHOR	:= TrophyScout (test build)
-APP_VERSION	:=	0.11.1
+APP_VERSION	:=	0.12.0
 
 #---------------------------------------------------------------------------------
 # options for code generation

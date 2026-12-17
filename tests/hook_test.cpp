@@ -108,6 +108,19 @@ int runHookTests() {
         HCHECK(c14[6] == 0x321A016B);   // orr  w11, w11, #0x40
         HCHECK(c14[7] == 0x3900152B);   // strb w11, [x9, #5]
     }
+    // GameMaker by-name cave (Katana ZERO 1.0.5, trigger_steam_achievement, checked with objdump).
+    {
+        const std::vector<u32> table = {hook::bytesHash("ACH_BEAT_DRAGON"), hook::bytesHash("ACH_BEAT_GAME")};
+        HCHECK(table[0] == 0x9FEE377Au && table[1] == 0x55A50C8Bu);
+        const std::vector<u32> c = hook::gmStringCaveCode(0x17B65A0, 0x27A9F70, 0x27A9F78, table, 0xD10103FF, 0x561614);
+        const std::vector<u32> head = {0xF0007F89, 0x913DC129, 0xB940012A, 0x1100054A, 0xB900012A, 0x34000003, 0xF940008B,
+                                       0xB400000B, 0xB9400D6A, 0x12005D4A, 0x7100055F, 0x54000001, 0xF940016B};
+        for (size_t i = 0; i < head.size(); ++i) {
+            if (i == 5 || i == 7 || i == 11) HCHECK((c[i] & 0xFF00001Fu) == head[i]);   // branches to done
+            else HCHECK(c[i] == head[i]);
+        }
+        HCHECK(c[c.size() - 2] == table[0] && c.back() == table[1]);
+    }
     // Recording cave (Katana ZERO, first of 2000: counter byte main+0x25F64D0, entry 0x531E60).
     {
         const std::vector<u32> c = hook::recordCaveCode(0x146560, 0x25F64D0, 0xD104C3FF, 0x531E64);

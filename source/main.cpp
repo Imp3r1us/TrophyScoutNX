@@ -390,7 +390,18 @@ int main(int argc, char* argv[]) {
                                                 record ? "Making a recording hook" : "Hooking the events file's events",
                                                 "GameMaker scripts and events, free space in main", 0.5,
                                                 keywords.size(), applet_mode);
-                        last_hook = record ? hook::makeRecord(work_nso) : hook::makeEvents(work_nso, events);
+                        if (record) {
+                            // The game's own achievement script by name (PC list ids, then ids found in the game),
+                            // else the recording hook. A file that says "record" always records.
+                            std::vector<std::string> ids;
+                            for (const auto& x : last_analysis.reference) {
+                                if (!x.id.empty()) ids.push_back(x.id);
+                            }
+                            for (const auto& x : last_analysis.achievement_ids) ids.push_back(x.text);
+                            last_hook = events_text.empty() ? hook::makeGameMaker(work_nso, ids) : hook::makeRecord(work_nso);
+                        } else {
+                            last_hook = hook::makeEvents(work_nso, events);
+                        }
                         hook_tried = true;
                         // Names from the PC list: the line's id, without probe_ and a _2.. suffix.
                         for (auto& ach : last_hook.achievements) {

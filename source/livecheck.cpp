@@ -248,7 +248,7 @@ ui::ResultTab run(std::string& title) {
     if (info.by_name && calls) {
         std::string last = fmt("0x%08llX (not in the list)", last_hash);
         for (const auto& a : info.achievements) {
-            if (hook::stringHash(a.name) == last_hash) last = a.name;
+            if (hook::stringHash(a.name) == last_hash || hook::bytesHash(a.name) == last_hash) last = a.name;
         }
         L.push_back("Last name passed: " + last);
     }
