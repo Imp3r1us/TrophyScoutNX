@@ -38,8 +38,9 @@ Files (`sdmc:/switch/TrophyScout/`):
 Key candidates are for your own saves: never put a real key in a TrophyNX commit, issue or PR.
 
 After `main`, the game's own files (romfs) are searched, since most engines keep the game's names there. They
-are mounted with the update when the system allows it, else decrypted from the base game's NCA (without the
-update's changes). Per engine:
+are mounted with the update when the system allows it, else decrypted with prod.keys: the update's RomFS
+(a BKTR patch: relocation table and AES-CTR-EX subsections) applied over the base game's NCA, so the files
+match the update's main; the base game's alone if that fails (without the update's changes). Per engine:
 
 - **Unity il2cpp**: `global-metadata.dat`, every C# name (`AchievementManager`, `ACH_...`) and string literal,
   and the enums named after achievements (`TrophyId`, `AchievementType`...): the game's complete list with each
@@ -105,9 +106,9 @@ layer that records nothing. For Unity il2cpp games the app can make an **unlock 
    free memory after `.bss`, replays the instruction and returns. A u32 before the bits counts the calls.
 3. It writes a TrophyNX list with one `memory` rule per enum value (`u8`, `cmp "&"`, the bit's mask).
 
-**Updated Unity games: take the metadata from the game.** The RomFS copy of `global-metadata.dat` is
-the base game's when the update's RomFS can't be mounted (`2002-3001`, every game so far), but main is
-the update's: their method numbers don't line up, and a hook made from the pair would patch other
+**Updated Unity games: take the metadata from the game.** Before 0.15 the RomFS copy of `global-metadata.dat`
+was the base game's when the update's RomFS can't be mounted (`2002-3001`, every game so far), but main is
+the update's (0.15 reads the update's patch itself; the steps below stay as the fallback): their method numbers don't line up, and a hook made from the pair would patch other
 functions. TrophyScout now checks the pair first (most property accessors must be one load or store and
 `ret` at their own slot, far more than one or two slots off) and makes no hook when it fails. To get the
 right file: start the game, press HOME, open TrophyScout from the album and press **-**: it copies
@@ -115,13 +116,18 @@ right file: start the game, press HOME, open TrophyScout from the album and pres
 TrophyScout hasn't analyzed yet is searched for any metadata version). The check compares method counts
 (one slot per method index, or per method of each image), which match exactly when the pair is right:
 Ittle Dew's copy from memory gives 26648 and 26648, its RomFS copy 24572.
-Then analyze the game again as a full app (hold R on a game): the hook is made from that copy.
+Then analyze the game again: the hook is made from that copy, used only while its marker
+(`global-metadata.mem.build`) names main's exact build (a game update makes it stale: press - again).
 This also concerns the hooks made earlier for COCOON, Hollow Knight, Blasphemous, BALL x PIT and DAVE THE
 DIVER: they came from base-game metadata with the update's main, so they are wrong; make them again this way.
 
 The **Hook** tab shows what was found. Press **Y twice** to install (or uninstall) it on the SD card:
-`atmosphere/exefs_patches/TrophyScout_<id>/<build>.ips` and `switch/TrophyNX/games/<id>.json` (an existing
-list there is kept as `.json.bak` and put back on uninstall). Restart the game afterwards. The same files
+`atmosphere/exefs_patches/TrophyScout_<id>/<build>.ips`, and the hook's achievements go into
+`switch/TrophyNX/games/<id>.json`: added to the list already there, not replacing it. TrophyNX takes one rule
+per achievement, so one the list already has keeps its own rule (the hook's is kept beside it as `_hook_rule`,
+which TrophyNX ignores), one without a rule takes the hook's, and the others are added with
+`"_source": "trophyscout-hook"`. Uninstall takes out exactly that; the list as it was before installing is
+also copied to `.json.bak`. Restart the game afterwards. The same files
 plus a README are always written to `switch/TrophyScout/hooks/<id>/`.
 
 **By name.** Many PC ports unlock with the achievement's name instead (`GrantAchievement("AC01")`,
@@ -202,10 +208,14 @@ game's memory and shows whether the patch is applied (each hooked method's first
 times the hooked methods ran, the last name passed (by-name hooks) and which achievements were recorded.
 It needs the `hook.txt` the analysis writes in `switch/TrophyScout/hooks/<id>/` (0.9.2 and later).
 
-**When not to install one:** installing replaces TrophyNX's list for the game. If TrophyNX already reads the
-game's save (its own list for Hollow Knight, Blasphemous and BALL x PIT does), keep that list: it counts past
-progress, while a hook only sees unlocks made after it's installed. Hooks are for games whose save TrophyNX
-can't read, like COCOON.
+**With a save-based list:** since 0.15 installing adds to TrophyNX's list instead of replacing it, so its save
+rules (which count past progress) stay, and the hook fills in the achievements the save can't show.
+
+**Checks.** The Hook tab, the log and the end of the analysis report list the checks behind the verdict:
+metadata method counts (`24572 vs 26648`: refused), candidates left out for a PC-relative first instruction
+(refused, never guessed) or for having no callers, bytes free after `.bss` against bytes needed, matched PC ids.
+When the free memory after `.bss` is tight the layout shrinks before giving up: the counter moves to a 4-byte
+boundary, then (by name) the last name's hash is left out.
 
 **Any other engine.** When none of the above applies (or an Unreal game has no achievement enum), TrophyScout
 looks for an unlock function that doesn't depend on the engine:

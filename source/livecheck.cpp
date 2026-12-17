@@ -286,7 +286,10 @@ ui::ResultTab run(std::string& title) {
     // Known Unity (the RomFS copy): its version. Otherwise any version, looked for once per build (a game that
     // isn't Unity has none: the marker says so and the next checks skip the search).
     const bool unity = romfs_md.size() == 8 && le32(reinterpret_cast<const u8*>(romfs_md.data())) == 0xFAB11BAFu;
-    if (readText(mem_txt).compare(0, 32, build.substr(0, 32)) != 0) {
+    // Searched again unless the marker names this exact build (in full: a game update changes it).
+    std::string marker = readText(mem_txt);
+    if (marker.size() >= 5 && marker.compare(marker.size() - 5, 5, " none") == 0) marker.resize(marker.size() - 5);
+    if (marker != build) {
         std::string note;
         L.push_back("");
         selector::ensureDirectoryRecursive(work);
@@ -344,14 +347,15 @@ ui::ResultTab run(std::string& title) {
     }
     u32 calls = 0, last_hash = 0;
     readMemory(meta.main_nso.base + info.counter, &calls, sizeof(calls));
-    if (info.by_name) readMemory(meta.main_nso.base + info.counter + 4, &last_hash, sizeof(last_hash));
+    const bool has_hash = info.by_name && info.bits >= info.counter + 8;   // left out when memory was tight
+    if (has_hash) readMemory(meta.main_nso.base + info.counter + 4, &last_hash, sizeof(last_hash));
     L.push_back("");
     L.push_back(fmt("Hooked methods ran %llu time(s) since the game started.", calls));
     s64 top = 0;
     for (const auto& a : info.achievements) top = std::max(top, a.value);
     std::vector<u8> bits(static_cast<size_t>(top / 8 + 1), 0);
     readMemory(meta.main_nso.base + info.bits, bits.data(), bits.size());
-    if (info.by_name && calls) {
+    if (has_hash && calls) {
         std::string last = fmt("0x%08llX (not in the list)", last_hash);
         for (const auto& a : info.achievements) {
             if (hook::stringHash(a.name) == last_hash || hook::bytesHash(a.name) == last_hash) last = a.name;

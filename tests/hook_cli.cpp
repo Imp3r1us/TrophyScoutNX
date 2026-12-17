@@ -113,6 +113,7 @@ int main(int argc, char** argv) {
             }
         }
     }
+    hook::summarize(r);
     for (const auto& l : r.log) std::printf("%s\n", l.c_str());
     if (!r.ok) {
         std::printf("no hook: %s\n", r.why.c_str());

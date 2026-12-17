@@ -1,6 +1,7 @@
 #include "hook.h"
 
 #include "analyzer.h"
+#include "json.h"
 #include "nso.h"
 
 #include <algorithm>
@@ -306,16 +307,6 @@ void ipsRecord(std::vector<u8>& ips, u64 addr, const std::vector<u8>& data) {
     ips.push_back(static_cast<u8>(data.size() >> 8));
     ips.push_back(static_cast<u8>(data.size()));
     ips.insert(ips.end(), data.begin(), data.end());
-}
-
-std::string jsonEscape(const std::string& s) {
-    std::string o;
-    for (unsigned char c : s) {
-        if (c == '"' || c == '\\') o.push_back('\\'), o.push_back(static_cast<char>(c));
-        else if (c < 0x20) o += ' ';
-        else o.push_back(static_cast<char>(c));
-    }
-    return o;
 }
 
 bool mkdirs(const std::string& path) {
@@ -657,6 +648,88 @@ u32 stringHash(const std::string& utf8) {
 
 // String ids: x<a> is a System.String* (length at +0x10, UTF-16 at +0x14). Its hash is looked up in the table
 // that follows the code; found at index i -> bit i. The last hash seen is kept at counter + 4 (to debug ids).
+// Where the call counter (u32), the last name's hash (u32, by name only) and the bits go in the free memory after
+// .bss (only up to the end of its page). Roomiest layout first: 16-byte aligned with the hash; then 4-byte
+// aligned; then, by name, without the hash (a debugging aid: the check then can't name the last call). The
+// first that holds every bit wins, else the most compact one, and the caller keeps what fits.
+void addCheck(Result& r, const std::string& name, bool ok, const std::string& detail) {
+    for (auto& c : r.checks) {
+        if (c.name == name) {   // the latest word on it
+            c.ok = ok;
+            c.detail = detail;
+            r.log.push_back(std::string("check ") + name + ": " + (ok ? "ok" : "FAILED") + ", " + detail);
+            return;
+        }
+    }
+    r.checks.push_back(Check{name, ok, detail});
+    r.log.push_back(std::string("check ") + name + ": " + (ok ? "ok" : "FAILED") + ", " + detail);
+}
+
+void summarize(Result& r) {
+    size_t pcrel = 0, uncalled = 0;
+    for (const auto& l : r.log) {
+        pcrel += l.find("starts with a PC-relative instruction") != std::string::npos;
+        uncalled += l.find("nothing calls it on Switch") != std::string::npos;
+    }
+    if (pcrel) {
+        addCheck(r, "first instruction", !r.hooks.empty(),
+                 std::to_string(pcrel) + " candidate(s) left out: unsupported PC-relative first instruction (refused, not guessed)");
+    }
+    if (uncalled) addCheck(r, "callers", !r.hooks.empty(), std::to_string(uncalled) + " candidate(s) left out: 0 callers on Switch");
+    if (!r.ok && r.why.find("after .text") != std::string::npos) addCheck(r, "code room", false, r.why);
+    if (!r.ok && r.why.find(".bss") != std::string::npos) {
+        bool have = false;
+        for (const auto& c : r.checks) have |= c.name == "memory after .bss";
+        if (!have) addCheck(r, "memory after .bss", false, r.why);
+    }
+    if (r.ok) {
+        std::string where;
+        for (const auto& h : r.hooks) where += (where.empty() ? "" : ", ") + hexOf(h.address);
+        addCheck(r, "hook", true, std::to_string(r.hooks.size()) + " function(s) at " + where);
+    }
+}
+
+// The memory check of a layout: bytes free after .bss, bytes needed.
+static bool ramCheck(Result& r, u64 mapped, u64 nbits, bool by_name) {
+    const u64 need = (r.bits - r.counter) + (nbits + 7) / 8;
+    const u64 have = mapped > r.counter ? mapped - r.counter : 0;
+    const bool ok = need <= have;
+    addCheck(r, "memory after .bss", ok,
+             std::to_string(have) + " bytes free, " + std::to_string(need) + " needed (counter" +
+                 (r.bits - r.counter >= 8 && by_name ? " + last-name hash" : "") + " + " + std::to_string(nbits) + " bits)");
+    return ok;
+}
+
+struct RamPlan {
+    u64 counter = 0, bits = 0;
+    bool hash = false;
+    u64 room_bits = 0;
+    std::string note;
+};
+static RamPlan planRam(u64 bss_end, u64 mapped, bool by_name, u64 nbits) {
+    const u64 a16 = (bss_end + 15) & ~15ull, a4 = (bss_end + 3) & ~3ull;
+    struct Opt {
+        u64 start;
+        bool hash;
+        const char* note;
+    };
+    std::vector<Opt> opts = {{a16, by_name, ""}};
+    if (a4 != a16) opts.push_back({a4, by_name, "tight memory after .bss: counter on a 4-byte boundary"});
+    if (by_name) opts.push_back({a4, false, "tight memory after .bss: counter on a 4-byte boundary, no last-name hash"});
+    RamPlan best;
+    for (const auto& o : opts) {
+        RamPlan p;
+        p.counter = o.start;
+        p.hash = o.hash;
+        p.bits = o.start + (o.hash ? 8 : 4);
+        p.room_bits = mapped > p.bits ? (mapped - p.bits) * 8 : 0;
+        p.note = o.note;
+        best = p;
+        if (p.room_bits >= nbits) break;
+    }
+    return best;
+}
+
 std::vector<u32> stringCaveCode(u64 cave, u64 counter, u64 bits, u32 a, const std::vector<u32>& table, u32 displaced,
                                 u64 back) {
     std::vector<u32> c;
@@ -687,7 +760,7 @@ std::vector<u32> stringCaveCode(u64 cave, u64 counter, u64 bits, u32 a, const st
     c.push_back(0x14000000u | (static_cast<u32>(loop - at()) & 0x3FFFFFFu));             // b    loop
     const s64 hashed = at();
     c[static_cast<size_t>(loop)] = 0x34000000u | imm19(hashed - loop) | 10;
-    c.push_back(0xB9000000u | (1 << 10) | (9 << 5) | 12);                                // str  w12, [x9, #4]
+    if (bits_off >= 8) c.push_back(0xB9000000u | (1 << 10) | (9 << 5) | 12);            // str  w12, [x9, #4]
     const s64 adr = at();
     c.push_back(0);                                                                      // adr  x11, table
     c.push_back(0x52800000u | 10);                                                       // mov  w10, #0
@@ -741,7 +814,6 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
     // Free space: code after .text (up to .rodata), the counter + bit array after .bss (up to the page end).
     const u64 cave_start = (img.text_off + img.text_size + 15) & ~15ull;
     const u64 cave_end = img.ro_off;
-    const u64 ram_start = (img.end + 15) & ~15ull;
     const u64 ram_end = img.mapped;
 
     struct Candidate {
@@ -973,6 +1045,13 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
             }
         }
         const size_t off = std::max({at[0], at[1], at[3], at[4]});
+        if (counted) {
+            addCheck(r, "metadata", mismatch.empty(), mismatch.empty() ? "method counts match main" : "method count mismatch: " + mismatch);
+        } else if (sampled >= 200) {
+            addCheck(r, "metadata", !(at[2] * 10 < off * 11),
+                     std::to_string(at[2]) + " of " + std::to_string(sampled) + " accessors at their slot, " + std::to_string(off) +
+                         " off (no method table to count)");
+        }
         r.log.push_back("metadata check: " + std::to_string(at[2]) + " of " + std::to_string(sampled) +
                         " property accessors are one load / store at their slot, " + std::to_string(off) + " at most one or two off" +
                         (counted ? mismatch.empty() ? "; method counts match" : "; " + mismatch : ""));
@@ -1084,9 +1163,11 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
     // Memory: counter (u32) [+ last hash (u32)] + one bit per achievement.
     u32 nbits;
     if (by_name) {
-        r.counter = ram_start;
-        r.bits = ram_start + 8;
-        const u64 room = ram_end > r.bits ? (ram_end - r.bits) * 8 : 0;
+        const RamPlan ram = planRam(img.end, ram_end, true, ids.size());
+        r.counter = ram.counter;
+        r.bits = ram.bits;
+        if (!ram.note.empty()) r.log.push_back(ram.note);
+        const u64 room = ram.room_bits;
         if (ids.size() > room && room > 0) {
             r.log.push_back("only " + std::to_string(room) + " of " + std::to_string(ids.size()) +
                             " names fit in the free memory after .bss (the PC list's first)");
@@ -1097,10 +1178,12 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
         s64 max_value = 0;
         for (const auto& m : best_members) max_value = std::max(max_value, m.value);
         nbits = static_cast<u32>(max_value) + 1;
-        r.counter = ram_start;
-        r.bits = ram_start + 4;
+        const RamPlan ram = planRam(img.end, ram_end, false, nbits);
+        r.counter = ram.counter;
+        r.bits = ram.bits;
+        if (!ram.note.empty()) r.log.push_back(ram.note);
     }
-    if (r.bits + (nbits + 7) / 8 > ram_end) {
+    if (!ramCheck(r, ram_end, nbits, by_name)) {
         r.why = "no free memory after .bss for the bit array (" + std::to_string(ram_end - r.bits) + " bytes, " +
                 std::to_string((nbits + 7) / 8) + " needed)";
         return r;
@@ -1412,9 +1495,13 @@ Result makeEvents(const std::string& main_nso, const std::vector<EventSpec>& eve
         return r;
     }
     // Memory: counter + one bit per line of the events file.
-    r.counter = (img.end + 15) & ~15ull;
-    r.bits = r.counter + 4;
-    if (r.bits + (events.size() + 7) / 8 > img.mapped || events.size() > 8 * 4000) {
+    {
+        const RamPlan ram = planRam(img.end, img.mapped, false, events.size());
+        r.counter = ram.counter;
+        r.bits = ram.bits;
+        if (!ram.note.empty()) r.log.push_back(ram.note);
+    }
+    if (!ramCheck(r, img.mapped, events.size(), false) || events.size() > 8 * 4000) {
         r.why = "no free memory after .bss for the bit array";
         return r;
     }
@@ -1558,7 +1645,7 @@ std::vector<u32> gmStringCaveCode(u64 cave, u64 counter, u64 bits, const std::ve
     c.push_back(0x14000000u | (static_cast<u32>(loop - at()) & 0x3FFFFFFu));             // b    loop
     const s64 hashed = at();
     c[static_cast<size_t>(cbz_end)] = 0x34000000u | imm19(hashed - cbz_end) | 14;
-    c.push_back(0xB9000000u | (1 << 10) | (9 << 5) | 12);                                // str  w12, [x9, #4]
+    if (bits_off >= 8) c.push_back(0xB9000000u | (1 << 10) | (9 << 5) | 12);            // str  w12, [x9, #4]
     const s64 adr = at();
     c.push_back(0);                                                                      // adr  x11, table
     c.push_back(0x52800000u | 10);                                                       // mov  w10, #0
@@ -1645,9 +1732,16 @@ Result makeGameMaker(const std::string& main_nso, const std::vector<std::string>
         return r;
     }
     if (ids.size() > 4000) ids.resize(4000);
-    r.counter = (img.end + 15) & ~15ull;
-    r.bits = r.counter + 8;
-    if (r.bits + (ids.size() + 7) / 8 > img.mapped) {
+    const RamPlan ram = planRam(img.end, img.mapped, true, ids.size());
+    r.counter = ram.counter;
+    r.bits = ram.bits;
+    if (!ram.note.empty()) r.log.push_back(ram.note);
+    if (ram.room_bits < ids.size() && ram.room_bits > 0) {
+        r.log.push_back("only " + std::to_string(ram.room_bits) + " of " + std::to_string(ids.size()) +
+                        " names fit in the free memory after .bss (the PC list's first)");
+        ids.resize(static_cast<size_t>(ram.room_bits));
+    }
+    if (!ramCheck(r, img.mapped, ids.size(), true)) {
         r.why = "no free memory after .bss for the bit array";
         return r;
     }
@@ -1709,7 +1803,7 @@ std::vector<u32> cstrCaveCode(u64 cave, u64 counter, u64 bits, u32 a, bool wide,
     c.push_back(0x14000000u | (static_cast<u32>(loop - at()) & 0x3FFFFFFu));             // b    loop
     const s64 hashed = at();
     c[static_cast<size_t>(cbz_end)] = 0x34000000u | imm19(hashed - cbz_end) | 14;
-    c.push_back(0xB9000000u | (1 << 10) | (9 << 5) | 12);                                // str  w12, [x9, #4]
+    if (bits_off >= 8) c.push_back(0xB9000000u | (1 << 10) | (9 << 5) | 12);            // str  w12, [x9, #4]
     const s64 adr = at();
     c.push_back(0);                                                                      // adr  x11, table
     c.push_back(0x52800000u | 10);                                                       // mov  w10, #0
@@ -1951,8 +2045,40 @@ Result makeNative(const std::string& main_nso, const std::vector<std::string>& s
             bool wide = false;
         };
         std::map<std::pair<u64, u32>, Use> uses;   // (callee, register)
+        // From the instruction that put an id's address in `reg` to the next bl, with reg untouched (mov followed).
+        auto follow = [&](u64 from, u32 reg, size_t id, bool wide) {
+            for (u64 c = from + 4; c < from + 48 && c + 4 <= text_end; c += 4) {
+                const u32 y = img.rd32(c);
+                if ((y & 0xFC000000u) == 0x94000000u) {   // bl
+                    if (reg <= 7) {
+                        Use& u = uses[{c + static_cast<u64>(branchOffset(y)), reg}];
+                        u.ids.push_back(id);
+                        u.wide = wide;
+                    }
+                    return;
+                }
+                if ((y & 0xFFE0FFE0u) == 0xAA0003E0u && ((y >> 16) & 31) == reg) {   // mov xD, xREG
+                    reg = y & 31;
+                    continue;
+                }
+                const bool store = (y & 0x3A000000u) == 0x38000000u && ((y >> 22) & 1) == 0;
+                if ((y & 31) == reg && !store) return;   // overwritten
+                if ((y & 0x7C000000u) == 0x14000000u || (y & 0xFE1F0000u) == 0xD61F0000u) return;   // b, br, ret
+            }
+        };
+        size_t by_adr = 0;
         for (u64 a = img.text_off; !str.empty() && a + 4 <= text_end; a += 4) {
             const u32 w = img.rd32(a);
+            if ((w & 0x9F000000u) == 0x10000000u) {   // adr: a string within 1 MB of the code
+                s64 imm = static_cast<s64>(((w >> 29) & 3) | (((w >> 5) & 0x7FFFF) << 2));
+                if (imm & (1 << 20)) imm -= 1 << 21;
+                auto s = str.find(a + static_cast<u64>(imm));
+                if (s != str.end()) {
+                    ++by_adr;
+                    follow(a, w & 31, s->second.first, s->second.second);
+                }
+                continue;
+            }
             if ((w & 0x9F000000u) != 0x90000000u) continue;   // adrp
             const u32 rd = w & 31;
             s64 imm = static_cast<s64>(((w >> 29) & 3) | (((w >> 5) & 0x7FFFF) << 2));
@@ -1968,28 +2094,11 @@ Result makeNative(const std::string& main_nso, const std::vector<std::string>& s
                 else break;
                 auto s = str.find(target);
                 if (s == str.end()) break;
-                u32 reg = x & 31;
-                for (u64 c = b + 4; c < b + 48 && c + 4 <= text_end; c += 4) {
-                    const u32 y = img.rd32(c);
-                    if ((y & 0xFC000000u) == 0x94000000u) {   // bl
-                        if (reg <= 7) {
-                            Use& u = uses[{c + static_cast<u64>(branchOffset(y)), reg}];
-                            u.ids.push_back(s->second.first);
-                            u.wide = s->second.second;
-                        }
-                        break;
-                    }
-                    if ((y & 0xFFE0FFE0u) == 0xAA0003E0u && ((y >> 16) & 31) == reg) {   // mov xD, xREG
-                        reg = y & 31;
-                        continue;
-                    }
-                    const bool store = (y & 0x3A000000u) == 0x38000000u && ((y >> 22) & 1) == 0;
-                    if ((y & 31) == reg && !store) break;   // overwritten
-                    if ((y & 0x7C000000u) == 0x14000000u || (y & 0xFE1F0000u) == 0xD61F0000u) break;   // b, br, ret
-                }
+                follow(b, x & 31, s->second.first, s->second.second);
                 break;
             }
         }
+        if (by_adr) r.log.push_back(std::to_string(by_adr) + " id reference(s) through a single adr");
         for (const auto& u : uses) {
             std::vector<size_t> distinct = u.second.ids;
             std::sort(distinct.begin(), distinct.end());
@@ -2030,10 +2139,17 @@ Result makeNative(const std::string& main_nso, const std::vector<std::string>& s
         return r;
     }
 
-    const u64 ram_start = (img.end + 15) & ~15ull;
-    r.counter = ram_start;
-    r.bits = ram_start + (by_name ? 8 : 4);
-    const u64 room = img.mapped > r.bits ? (img.mapped - r.bits) * 8 : 0;
+    u64 want = by_name ? ids.size() : 64;
+    if (!by_name) {
+        s64 top = static_cast<s64>(string_ids.size()) - 1;
+        for (const auto& p : picks) top = std::max(top, p.max_value);
+        want = static_cast<u64>(std::min<s64>(std::max<s64>(top + 1, 64), 1024));
+    }
+    const RamPlan ram = planRam(img.end, img.mapped, by_name, want);
+    r.counter = ram.counter;
+    r.bits = ram.bits;
+    if (!ram.note.empty()) r.log.push_back(ram.note);
+    const u64 room = ram.room_bits;
     u32 nbits = 0;
     if (by_name) {
         if (ids.size() > room) {
@@ -2047,7 +2163,7 @@ Result makeNative(const std::string& main_nso, const std::vector<std::string>& s
         nbits = static_cast<u32>(std::min<s64>(std::max<s64>(top + 1, 64), 1024));
         nbits = static_cast<u32>(std::min<u64>(nbits, room));
     }
-    if (nbits == 0) {
+    if (nbits == 0 || !ramCheck(r, img.mapped, nbits, by_name)) {
         r.why = "no free memory after .bss for the bit array";
         return r;
     }
@@ -2084,39 +2200,168 @@ Result makeNative(const std::string& main_nso, const std::vector<std::string>& s
     return r;
 }
 
-std::string trophyList(const Result& r, const std::string& title_id, const std::string& game_name) {
-    std::string o = "{\n";
-    o += " \"title_id\": \"" + jsonEscape(title_id) + "\",\n";
-    o += " \"name\": \"" + jsonEscape(game_name) + "\",\n";
-    o += " \"_generated\": \"TrophyScout unlock hook: needs atmosphere/exefs_patches/TrophyScout_" + jsonEscape(title_id) +
-         "/" + r.build_id_full + ".ips (same game version) and Atmosphere's cheat service on\",\n";
-    o += " \"_enum\": \"" + jsonEscape(r.enum_name) + "\",\n";
-    o += " \"_hooks\": [";
-    for (size_t i = 0; i < r.hooks.size(); ++i) o += std::string(i ? ", " : "") + "\"" + jsonEscape(r.hooks[i].method) + "\"";
-    char counter[64];
-    std::snprintf(counter, sizeof(counter), "main+%llX", static_cast<unsigned long long>(r.counter));
-    o += "],\n \"_calls_counter\": \"" + std::string(counter) + " (u32: how often the game called a hooked method)\",\n";
-    o += " \"achievements\": [";
+// The hook's part of a TrophyNX list. Generated achievements carry "_source": kHookSource; a memory rule for an
+// achievement the list already had (with its own rule: TrophyNX takes one rule per achievement) is kept beside
+// it as "_hook_rule", which TrophyNX ignores; "_trophyscout_hook" at the top says what was added. Uninstalling
+// removes exactly these.
+static const char* const kHookSource = "trophyscout-hook";
+
+static std::string matchKey(const std::string& s) {
+    std::string o;
+    for (char c : s) {
+        if (c >= 'A' && c <= 'Z') o += static_cast<char>(c + 32);
+        else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) o += c;
+    }
+    return o;
+}
+
+static json::Value hookRule(const Result& r, const Achievement& a) {
+    char addr[64], mask[16];
+    std::snprintf(addr, sizeof(addr), "main+%llX", static_cast<unsigned long long>(r.bits + static_cast<u64>(a.value) / 8));
+    std::snprintf(mask, sizeof(mask), "0x%X", 1u << (a.value % 8));
+    json::Value rule = json::Value::object();
+    rule.set("type", json::Value::str("memory"));
+    rule.set("value_type", json::Value::str("u8"));
+    rule.set("cmp", json::Value::str("&"));
+    rule.set("target", json::Value::str(mask));
+    json::Value builds = json::Value::object();
+    builds.set(r.build_id, json::Value::str(addr));
+    rule.set("builds", builds);
+    return rule;
+}
+
+// Takes the hook's additions out of a list. Returns true if the list was made by the hook alone.
+static bool removeHookPart(json::Value& root) {
+    bool created = false;
+    if (const json::Value* meta = root.get("_trophyscout_hook")) {
+        const json::Value* c = meta->get("created_list");
+        created = c && c->type == json::Value::Bool && c->b;
+    }
+    root.erase("_trophyscout_hook");
+    if (json::Value* achs = root.get("achievements")) {
+        if (achs->isArray()) {
+            std::vector<json::Value> keep;
+            for (auto& a : achs->items) {
+                if (a.text("_source") == kHookSource) continue;
+                a.erase("_hook_rule");
+                if (const json::Value* f = a.get("_hook_filled")) {   // had no rule: back to none
+                    if (f->type == json::Value::Bool && f->b) a.erase("rule");
+                    a.erase("_hook_filled");
+                }
+                keep.push_back(a);
+            }
+            achs->items.swap(keep);
+        }
+    }
+    return created;
+}
+
+bool mergeList(const std::string& existing, const Result& r, const std::string& title_id, const std::string& game_name,
+               std::string& out, MergeStats& st, std::string& why) {
+    st = MergeStats();
+    json::Value root;
+    bool created = existing.find_first_not_of(" \t\r\n") == std::string::npos;
+    if (created) {
+        root = json::Value::object();
+        root.set("title_id", json::Value::str(title_id));
+        root.set("name", json::Value::str(game_name));
+    } else {
+        if (!json::parse(existing, root, why) || !root.isObject()) {
+            why = "the existing TrophyNX list isn't valid JSON (" + (why.empty() ? std::string("not an object") : why) +
+                  "): left as it is";
+            return false;
+        }
+        created = removeHookPart(root);   // an earlier install of the hook: replaced, not added twice
+    }
+    json::Value* achs = root.get("achievements");
+    if (!achs) achs = &root.set("achievements", json::Value::array());
+    if (!achs->isArray()) {
+        why = "the existing TrophyNX list's \"achievements\" isn't a list: left as it is";
+        return false;
+    }
+    st.kept = achs->items.size();
+
     std::vector<std::string> ids;
-    size_t written = 0;
-    for (size_t i = 0; i < r.achievements.size(); ++i) {
-        const Achievement& a = r.achievements[i];
+    for (const auto& a : achs->items) ids.push_back(a.text("id"));
+    std::vector<json::Value> added;
+    for (const Achievement& a : r.achievements) {
         if (a.name.rfind("probe_", 0) == 0) continue;   // events file lines kept for "check the running game" only
         const std::string pretty = a.display.empty() ? analyzer::prettyAchievementName(a.name) : a.display;
-        std::string id = analyzer::slugify(a.name);
-        for (int n = 2; std::find(ids.begin(), ids.end(), id) != ids.end(); ++n) id = analyzer::slugify(a.name) + "_" + std::to_string(n);
+        const std::string slug = analyzer::slugify(a.name);
+        // The same achievement in the list: same id, or same name (lists usually take the PC names).
+        json::Value* same = nullptr;
+        for (auto& e : achs->items) {
+            if (e.text("id") == slug || (!matchKey(e.text("name")).empty() && matchKey(e.text("name")) == matchKey(pretty)) ||
+                (!a.display.empty() && matchKey(e.text("id")) == matchKey(a.name))) {
+                same = &e;
+                break;
+            }
+        }
+        if (same) {
+            json::Value* rule = same->get("rule");
+            if (!rule || !rule->isObject()) {   // no rule TrophyNX can use: the hook's becomes it
+                same->set("rule", hookRule(r, a));
+                same->set("_hook_filled", json::Value::boolean(true));
+                ++st.filled;
+            } else {
+                same->set("_hook_rule", hookRule(r, a));
+                ++st.beside;
+            }
+            continue;
+        }
+        std::string id = slug;
+        for (int n = 2; std::find(ids.begin(), ids.end(), id) != ids.end(); ++n) id = slug + "_" + std::to_string(n);
         ids.push_back(id);
-        char addr[64], mask[16];
-        std::snprintf(addr, sizeof(addr), "main+%llX", static_cast<unsigned long long>(r.bits + static_cast<u64>(a.value) / 8));
-        std::snprintf(mask, sizeof(mask), "0x%X", 1u << (a.value % 8));
-        o += std::string(written++ ? "," : "") + "\n  {\"id\": \"" + jsonEscape(id) + "\", \"name\": \"" + jsonEscape(pretty) +
-             "\", \"desc\": \"" + jsonEscape(a.desc) + "\", \"points\": 10," + (a.hidden ? " \"hidden\": true," : "") +
-             "\n   \"rule\": {\"type\": \"memory\", \"value_type\": \"u8\", \"cmp\": \"&\", "
-             "\"target\": \"" + mask + "\", \"builds\": {\"" + r.build_id + "\": \"" + addr + "\"}},\n"
-             "   \"_enum_value\": " + std::to_string(a.value) + "}";
+        json::Value e = json::Value::object();
+        e.set("id", json::Value::str(id));
+        e.set("name", json::Value::str(pretty));
+        e.set("desc", json::Value::str(a.desc));
+        e.set("points", json::Value::num("10"));
+        if (a.hidden) e.set("hidden", json::Value::boolean(true));
+        e.set("rule", hookRule(r, a));
+        e.set("_source", json::Value::str(kHookSource));
+        e.set("_enum_value", json::Value::num(std::to_string(a.value)));
+        added.push_back(e);
+        ++st.added;
     }
-    o += "\n ]\n}\n";
-    return o;
+    for (auto& e : added) achs->items.push_back(e);
+
+    json::Value meta = json::Value::object();
+    meta.set("note", json::Value::str("Added by TrophyScout's unlock hook: needs atmosphere/exefs_patches/TrophyScout_" + title_id +
+                                      "/" + r.build_id_full + ".ips (same game version) and Atmosphere's cheat service on. "
+                                      "Uninstalling the hook removes what has \"_source\": \"" + kHookSource + "\", the "
+                                      "\"_hook_rule\" fields and the rules marked \"_hook_filled\", nothing else."));
+    meta.set("build", json::Value::str(r.build_id_full));
+    meta.set("created_list", json::Value::boolean(created));
+    meta.set("enum", json::Value::str(r.enum_name));
+    json::Value hooks = json::Value::array();
+    for (const auto& h : r.hooks) hooks.items.push_back(json::Value::str(h.method));
+    meta.set("hooks", hooks);
+    char counter[64];
+    std::snprintf(counter, sizeof(counter), "main+%llX", static_cast<unsigned long long>(r.counter));
+    meta.set("calls_counter", json::Value::str(std::string(counter) + " (u32: how often the game called a hooked method)"));
+    root.set("_trophyscout_hook", meta);
+    out = json::write(root);
+    return true;
+}
+
+bool unmergeList(const std::string& existing, std::string& out, bool& remove_file, std::string& why) {
+    remove_file = false;
+    json::Value root;
+    if (!json::parse(existing, root, why) || !root.isObject()) {
+        why = "the TrophyNX list isn't valid JSON: left as it is";
+        return false;
+    }
+    remove_file = removeHookPart(root);
+    out = json::write(root);
+    return true;
+}
+
+std::string trophyList(const Result& r, const std::string& title_id, const std::string& game_name) {
+    std::string out, why;
+    MergeStats st;
+    mergeList("", r, title_id, game_name, out, st, why);
+    return out;
 }
 
 // An events file with only probe_ lines: nothing for TrophyNX, so its own list for the game stays.
@@ -2128,7 +2373,7 @@ static bool probesOnly(const Result& r) {
 }
 
 bool writeFiles(const Result& r, const std::string& dir, const std::string& title_id, const std::string& game_name,
-                std::string& why, bool with_readme) {
+                std::string& why, bool with_readme, bool with_list) {
     const std::string patch_dir = dir + "/atmosphere/exefs_patches/TrophyScout_" + title_id;
     const std::string list_dir = dir + "/switch/TrophyNX/games";
     if (!mkdirs(patch_dir) || !mkdirs(list_dir)) {
@@ -2159,7 +2404,8 @@ bool writeFiles(const Result& r, const std::string& dir, const std::string& titl
     readme += "Install: copy the atmosphere and switch folders of this folder to the root of the SD card,\n";
     readme += "make sure Atmosphere's cheats are on (TrophyNX reads memory through them), restart the game.\n";
     readme += "Uninstall: delete sdmc:/atmosphere/exefs_patches/TrophyScout_" + title_id + "\n";
-    readme += "(and switch/TrophyNX/games/" + title_id + ".json, which replaces TrophyNX's own list for the game).\n\n";
+    readme += "The list here is the hook's alone. On the console, installing from the Hook tab adds it to TrophyNX's\n"
+              "own list for the game instead (its save rules stay; uninstalling takes out only what the hook added).\n\n";
     readme += "Check: the u32 at " + hexOf(r.counter) + " in main (EdiZon / Breeze) counts the hooked calls.\n\n";
     readme += "How it was found:\n";
     for (const auto& l : r.log) readme += "  " + l + "\n";
@@ -2167,7 +2413,7 @@ bool writeFiles(const Result& r, const std::string& dir, const std::string& titl
     // hook.txt only in the package (install() writes to the SD card's root without the README).
     if ((with_readme && !writeFile(dir + "/hook.txt", info.data(), info.size())) ||
         !writeFile(patch_dir + "/" + r.build_id_full + ".ips", r.ips.data(), r.ips.size()) ||
-        (!probesOnly(r) && !writeFile(list_dir + "/" + title_id + ".json", list.data(), list.size())) ||
+        (with_list && !probesOnly(r) && !writeFile(list_dir + "/" + title_id + ".json", list.data(), list.size())) ||
         (with_readme && !writeFile(dir + "/README.txt", readme.data(), readme.size()))) {
         why = "can't write the hook files in " + dir;
         return false;
@@ -2250,8 +2496,8 @@ bool exists(const std::string& path) {
     return stat(path.c_str(), &st) == 0;
 }
 
-// A TrophyNX list this tool wrote (and may replace or delete).
-bool ours(const std::string& path) {
+// A whole TrophyNX list written by versions before 0.15 (it replaced the game's list, kept as .json.bak).
+bool legacyList(const std::string& path) {
     FILE* fp = std::fopen(path.c_str(), "rb");
     if (!fp) return false;
     char buf[1024];
@@ -2259,6 +2505,16 @@ bool ours(const std::string& path) {
     std::fclose(fp);
     buf[n] = 0;
     return std::strstr(buf, "TrophyScout unlock hook") != nullptr || std::strstr(buf, "GameUnlockNX unlock hook") != nullptr;
+}
+
+bool readText(const std::string& path, std::string& out) {
+    out.clear();
+    FILE* fp = std::fopen(path.c_str(), "rb");
+    if (!fp) return false;
+    char buf[16384];
+    for (size_t n; (n = std::fread(buf, 1, sizeof(buf), fp)) > 0;) out.append(buf, n);
+    std::fclose(fp);
+    return true;
 }
 
 // Deletes a patch installed under the old name, so the game isn't patched twice.
@@ -2286,17 +2542,37 @@ bool installed(const Result& r, const std::string& root, const std::string& titl
 }
 
 bool install(const Result& r, const std::string& root, const std::string& title_id, const std::string& game_name,
-             std::string& why) {
+             std::string& why, MergeStats* stats) {
     const std::string list = root + "/switch/TrophyNX/games/" + title_id + ".json";
-    if (!probesOnly(r) && exists(list) && !ours(list)) {
-        const std::string bak = list + ".bak";
-        std::remove(bak.c_str());
-        if (std::rename(list.c_str(), bak.c_str()) != 0) {
-            why = "can't keep the existing list as " + bak;
+    const std::string bak = list + ".bak";
+    std::string merged;
+    MergeStats st;
+    if (!probesOnly(r)) {
+        // What to add to: the game's list; for a whole list from before 0.15, the original it replaced.
+        std::string existing;
+        if (exists(list) && legacyList(list)) {
+            if (exists(bak)) readText(bak, existing);
+        } else if (exists(list)) {
+            if (!readText(list, existing)) {
+                why = "can't read " + list;
+                return false;
+            }
+            // Safety copy of the list as it was (it may hold an earlier install of the hook: removed on merge).
+            if (!writeFile(bak, existing.data(), existing.size())) {
+                why = "can't keep a copy of the existing list as " + bak;
+                return false;
+            }
+        }
+        if (!mergeList(existing, r, title_id, game_name, merged, st, why)) return false;
+    }
+    if (!writeFiles(r, root, title_id, game_name, why, false, false)) return false;
+    if (!probesOnly(r)) {
+        if (!mkdirs(root + "/switch/TrophyNX/games") || !writeFile(list, merged.data(), merged.size())) {
+            why = "can't write " + list;
             return false;
         }
     }
-    if (!writeFiles(r, root, title_id, game_name, why, false)) return false;
+    if (stats) *stats = st;
     removeLegacy(r, root, title_id);
     return true;
 }
@@ -2310,9 +2586,23 @@ bool uninstall(const Result& r, const std::string& root, const std::string& titl
     rmdir((root + "/atmosphere/exefs_patches/TrophyScout_" + title_id).c_str());   // only if empty
     removeLegacy(r, root, title_id);
     const std::string list = root + "/switch/TrophyNX/games/" + title_id + ".json";
-    if (ours(list)) std::remove(list.c_str());
     const std::string bak = list + ".bak";
-    if (!exists(list) && exists(bak)) std::rename(bak.c_str(), list.c_str());
+    if (legacyList(list)) {
+        std::remove(list.c_str());   // before 0.15 the list was the hook's alone: the original comes back
+        if (exists(bak)) std::rename(bak.c_str(), list.c_str());
+        return true;
+    }
+    std::string text;
+    if (!exists(list) || !readText(list, text) || text.find("_trophyscout_hook") == std::string::npos) return true;
+    std::string out;
+    bool remove_file = false;
+    if (!unmergeList(text, out, remove_file, why)) return false;
+    if (remove_file) {
+        std::remove(list.c_str());
+    } else if (!writeFile(list, out.data(), out.size())) {
+        why = "can't write " + list;
+        return false;
+    }
     return true;
 }
 

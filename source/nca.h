@@ -37,4 +37,10 @@ bool extractExefsFile(const Source& src,
 bool openRomfs(const Source& src, const KeySet& ks, const TicketLookup& ticket, Source& out, std::string& why,
                const Log& log = nullptr);
 
+// The update's RomFS (a BKTR patch section: relocation table + AES-CTR-EX subsections) over the base game's: the
+// game's files as the update has them, matching the update's main. Both NCAs are decrypted with the player's
+// keys (each its own title key).
+bool openPatchedRomfs(const Source& base, const Source& update, const KeySet& ks, const TicketLookup& ticket,
+                      Source& out, std::string& why, const Log& log = nullptr);
+
 } // namespace nca

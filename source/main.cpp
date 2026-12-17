@@ -350,8 +350,41 @@ int main(int argc, char* argv[]) {
                 {
                     // Unity: the metadata taken from the running game's memory (the - check) matches the update's
                     // main; the RomFS copy can be the base game's.
-                    FILE* mf = active_target.title_id ? std::fopen((work_dir + "/global-metadata.mem.dat").c_str(), "rb") : nullptr;
-                    if (mf) applog::write("hook: using global-metadata.dat taken from the game's memory");
+                    // Only for this exact build: the marker the - check wrote must name main's build id in full.
+                    FILE* mf = nullptr;
+                    std::string md_cache_note;   // a memory copy from another build, left out
+                    if (active_target.title_id) {
+                        std::string main_build, marker;
+                        NsoHeader nh {};
+                        if (FILE* nf = std::fopen(work_nso.c_str(), "rb")) {
+                            if (std::fread(&nh, sizeof(nh), 1, nf) == 1) {
+                                char b[3];
+                                for (u8 x : nh.module_id) {
+                                    std::snprintf(b, sizeof(b), "%02X", x);
+                                    main_build += b;
+                                }
+                            }
+                            std::fclose(nf);
+                        }
+                        if (FILE* bf = std::fopen((work_dir + "/global-metadata.mem.build").c_str(), "rb")) {
+                            char b[160] = {};
+                            marker.assign(b, std::fread(b, 1, sizeof(b) - 1, bf));
+                            std::fclose(bf);
+                        }
+                        const std::string mem = work_dir + "/global-metadata.mem.dat";
+                        const bool same = !main_build.empty() && marker == main_build;   // " none" or another build: no
+                        if (same) mf = std::fopen(mem.c_str(), "rb");
+                        if (mf) {
+                            applog::write("hook: using global-metadata.dat taken from the game's memory (build %s)",
+                                          main_build.substr(0, 16).c_str());
+                        } else if (FILE* old = std::fopen(mem.c_str(), "rb")) {
+                            std::fclose(old);
+                            applog::write("hook: global-metadata.mem.dat is from another build (marker %s, main %s): not used",
+                                          marker.substr(0, 16).c_str(), main_build.substr(0, 16).c_str());
+                            md_cache_note = "memory copy is from build " + marker.substr(0, 16) + ", main is " +
+                                            main_build.substr(0, 16) + ": not used (press - in the running game again)";
+                        }
+                    }
                     if (!mf && active_target.title_id) mf = std::fopen((work_dir + "/global-metadata.dat").c_str(), "rb");
                     const bool unreal = std::find(last_analysis.engines.begin(), last_analysis.engines.end(),
                                                   "Unreal Engine") != last_analysis.engines.end();
@@ -435,6 +468,15 @@ int main(int argc, char* argv[]) {
                                 id = id.substr(0, us);
                             }
                         }
+                        if (!last_analysis.reference.empty() && !last_hook.achievements.empty()) {
+                            size_t named = 0;
+                            for (const auto& a : last_hook.achievements) named += !a.display.empty();
+                            hook::addCheck(last_hook, "PC list", named > 0,
+                                           "matched " + std::to_string(named) + "/" + std::to_string(last_analysis.reference.size()) +
+                                               " PC / PS4 ids (" + std::to_string(last_hook.achievements.size()) + " hooked)");
+                        }
+                        if (!md_cache_note.empty()) hook::addCheck(last_hook, "metadata cache", false, md_cache_note);
+                        hook::summarize(last_hook);
                         for (const auto& l : last_hook.log) applog::write("hook: %s", l.c_str());
                         if (last_hook.ok) {
                             hook_game = active_target.title_name.empty() ? active_target.display_name : active_target.title_name;
@@ -515,6 +557,15 @@ int main(int argc, char* argv[]) {
                                 last_hook.achievements[k].hidden = x.hidden;
                             }
                         }
+                        if (!last_analysis.reference.empty() && !last_hook.achievements.empty()) {
+                            size_t named = 0;
+                            for (const auto& a : last_hook.achievements) named += !a.display.empty();
+                            hook::addCheck(last_hook, "PC list", named > 0,
+                                           "matched " + std::to_string(named) + "/" + std::to_string(last_analysis.reference.size()) +
+                                               " PC / PS4 ids (" + std::to_string(last_hook.achievements.size()) + " hooked)");
+                        }
+                        if (!md_cache_note.empty()) hook::addCheck(last_hook, "metadata cache", false, md_cache_note);
+                        hook::summarize(last_hook);
                         for (const auto& l : last_hook.log) applog::write("hook: %s", l.c_str());
                         if (last_hook.ok) {
                             hook_game = active_target.title_name.empty() ? active_target.display_name : active_target.title_name;
@@ -553,6 +604,19 @@ int main(int argc, char* argv[]) {
                     continue;
                 }
 
+                // The hook's verdict and checks, at the end of the analysis report.
+                if (hook_tried || !hook_why.empty()) {
+                    if (FILE* rf = std::fopen(last_paths.analysis_txt.c_str(), "ab")) {
+                        std::fprintf(rf, "\n== Unlock hook ==\n%s\n",
+                                     last_hook.ok ? ("made: " + last_hook.enum_name).c_str()
+                                                  : ("none: " + (last_hook.why.empty() ? hook_why : last_hook.why)).c_str());
+                        for (const auto& c : last_hook.checks) {
+                            std::fprintf(rf, "  %-6s %s: %s\n", c.ok ? "ok" : "FAIL", c.name.c_str(), c.detail.c_str());
+                        }
+                        std::fclose(rf);
+                    }
+                }
+
                 // The decompressed copy can be 100+ MB: drop it. main_copy.nso stays, for Ghidra / PC tools.
                 std::remove(work_bin.c_str());
 
@@ -583,7 +647,7 @@ int main(int argc, char* argv[]) {
                 const bool inst = hook::installed(last_hook, "sdmc:", hook_tid);
                 if (!hook_confirm) {
                     hook_confirm = true;
-                    hook_status = inst ? "Press Y again to UNINSTALL the hook (delete the patch, restore TrophyNX's list)"
+                    hook_status = inst ? "Press Y again to UNINSTALL the hook (delete the patch, take its part out of TrophyNX's list)"
                                        : "Press Y again to INSTALL the hook on the SD card";
                 } else {
                     hook_confirm = false;
@@ -593,9 +657,17 @@ int main(int argc, char* argv[]) {
                                           ? "Uninstalled. Restart the game to run it unpatched."
                                           : "Uninstall failed: " + err;
                     } else {
-                        hook_status = hook::install(last_hook, "sdmc:", hook_tid, hook_game, err)
-                                          ? "Installed. Restart the game (and TrophyNX's overlay/module reloads lists at boot)."
-                                          : "Install failed: " + err;
+                        hook::MergeStats ms;
+                        if (hook::install(last_hook, "sdmc:", hook_tid, hook_game, err, &ms)) {
+                            char b[256];
+                            std::snprintf(b, sizeof(b),
+                                          "Installed. TrophyNX's list: %zu kept, %zu added by the hook, %zu took the hook's rule, "
+                                          "%zu kept their own rule (the hook's is beside it). Restart the game.",
+                                          ms.kept, ms.added, ms.filled, ms.beside);
+                            hook_status = b;
+                        } else {
+                            hook_status = "Install failed: " + err;
+                        }
                     }
                     applog::write("hook: %s", hook_status.c_str());
                 }

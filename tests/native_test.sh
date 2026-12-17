@@ -13,7 +13,7 @@ for v in num name; do
         -Wl,--export-dynamic tests/native/fake_game.cpp -L$L/lib -lnx -o "$out/$v.elf"
     /opt/devkitpro/tools/bin/elf2nso "$out/$v.elf" "$out/$v.nso" >/dev/null
 done
-g++ -std=c++17 -O2 -Wall -Wextra -Isource tests/hook_cli.cpp source/hook.cpp source/il2cpp.cpp source/analyzer.cpp \
+g++ -std=c++17 -O2 -Wall -Wextra -Isource tests/hook_cli.cpp source/hook.cpp source/json.cpp source/il2cpp.cpp source/analyzer.cpp \
     source/reflist.cpp source/nso.cpp -o "$out/hook_cli"
 fail=0
 "$out/hook_cli" "$out/num.nso" native "$out/num" FAKE fake > "$out/num.txt" 2>&1 || true

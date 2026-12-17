@@ -130,6 +130,206 @@ bool extract(const std::vector<u8>& nca, const KeySet& ks, const nca::TicketLook
                                  size, why) && size == out.size();
 }
 
+// --- BKTR: an update's RomFS patch over the base game's ---
+
+void ctrAt(const u8 key[16], const u8 upper[8], u64 abs, u8* data, size_t n) {
+    u8 iv[16];
+    std::memcpy(iv, upper, 8);
+    u64 c = abs >> 4;
+    for (int i = 15; i >= 8; --i) {
+        iv[i] = static_cast<u8>(c & 0xFF);
+        c >>= 8;
+    }
+    crypto::aesCtrCrypt(key, iv, data, n);
+}
+
+// An NCA with one section at 0xC00 (already encrypted) and its fs header.
+std::vector<u8> wrapNca(const KeySet& ks, const u8 ctr_key[16], const std::vector<u8>& section, const u8 fsh_in[0x200]) {
+    const u64 sec_start = 0xC00;
+    std::vector<u8> nca(sec_start + section.size(), 0);
+    u8* h = nca.data();
+    std::memcpy(h + 0x200, "NCA3", 4);
+    h[0x205] = 0;
+    h[0x220] = 3;
+    w64(h + 0x208, nca.size());
+    w32(h + 0x240, static_cast<u32>(sec_start / 0x200));
+    w32(h + 0x244, static_cast<u32>(nca.size() / 0x200));
+    crypto::aesEcbEncryptBlock(ks.key_area_key_application[2].data(), ctr_key, h + 0x300 + 0x20);
+    std::memcpy(h + 0x400, fsh_in, 0x200);
+    std::memcpy(nca.data() + sec_start, section.data(), section.size());
+    crypto::aesXtsEncrypt(ks.header_key, nca.data(), 0xC00, 0, 0x200);
+    return nca;
+}
+
+void ivfc(u8* fsh, u64 level_off, u64 level_size) {
+    fsh[2] = 0;   // RomFS
+    fsh[3] = 3;   // IVFC
+    std::memcpy(fsh + 0x8, "IVFC", 4);
+    w64(fsh + 0x90, level_off);
+    w64(fsh + 0x98, level_size);
+}
+
+// Bucket tree table: an L1 node (one entry set), then the entry set.
+std::vector<u8> bucketTable(const std::vector<u8>& entries, size_t entry_size, u64 end_offset) {
+    const u32 count = static_cast<u32>(entries.size() / entry_size);
+    std::vector<u8> t(0x8000, 0);
+    w32(&t[0], 0);
+    w32(&t[4], 1);
+    w64(&t[8], end_offset);
+    w64(&t[0x10], 0);
+    w32(&t[0x4000], 0);
+    w32(&t[0x4004], count);
+    w64(&t[0x4008], end_offset);
+    std::memcpy(&t[0x4010], entries.data(), entries.size());
+    return t;
+}
+
+nca::Source sourceOf(const std::vector<u8>& v) {
+    nca::Source s;
+    s.size = v.size();
+    s.read = [&v](u64 off, void* buf, size_t n) {
+        if (off + n > v.size()) return false;
+        std::memcpy(buf, v.data() + off, n);
+        return true;
+    };
+    return s;
+}
+
+int bktrTests(const KeySet& ks) {
+    int fails_before = g_fail;
+    u8 base_key[16], upd_key[16];
+    fill(base_key, 16, 0x21);
+    fill(upd_key, 16, 0x93);
+    const u64 kSec = 0xC00;
+
+    // Base section: junk (hash levels) then the RomFS data at 0x400.
+    const u64 level_off = 0x400, level_size = 0xC000;
+    std::vector<u8> base_plain(level_off + level_size);
+    for (size_t i = 0; i < base_plain.size(); ++i) base_plain[i] = static_cast<u8>(i * 13 + (i >> 8));
+    u8 base_fsh[0x200] = {};
+    ivfc(base_fsh, level_off, level_size);
+    base_fsh[4] = 3;
+    const u8 base_upper_le[8] = {0x02, 0, 0, 0, 0x11, 0x22, 0x33, 0x44};
+    std::memcpy(base_fsh + 0x140, base_upper_le, 8);
+    u8 base_upper[8];
+    for (int j = 0; j < 8; ++j) base_upper[j] = base_upper_le[7 - j];
+    std::vector<u8> base_sec = base_plain;
+    ctrAt(base_key, base_upper, kSec, base_sec.data(), base_sec.size());
+    const auto base_nca = wrapNca(ks, base_key, base_sec, base_fsh);
+
+    // The update's virtual section: the base with 0x5000..0x5800 and 0x9000..0x9400 replaced, and
+    // 0xA000..0xB000 moved from the base's 0x1000.
+    const u64 vsize = base_plain.size();
+    std::vector<u8> expect = base_plain;
+    std::vector<u8> patch(0x1000);
+    for (size_t i = 0; i < patch.size(); ++i) patch[i] = static_cast<u8>(0xA5 ^ (i * 7));
+    std::memcpy(&expect[0x5000], patch.data(), 0x800);
+    std::memcpy(&expect[0x9000], patch.data() + 0x800, 0x400);
+    std::memcpy(&expect[0xA000], &base_plain[0x1000], 0x1000);
+
+    std::vector<u8> ind;
+    auto addInd = [&](u64 v, u64 p, u32 storage) {
+        u8 e[0x14] = {};
+        w64(e, v);
+        w64(e + 8, p);
+        w32(e + 0x10, storage);
+        ind.insert(ind.end(), e, e + 0x14);
+    };
+    addInd(0, 0, 0);
+    addInd(0x5000, 0x0, 1);
+    addInd(0x5800, 0x5800, 0);
+    addInd(0x9000, 0x800, 1);
+    addInd(0x9400, 0x9400, 0);
+    addInd(0xA000, 0x1000, 0);
+    addInd(0xB000, 0xB000, 0);
+
+    // Update section: patch data at 0, relocation table at 0x4000, subsection table after it.
+    const u64 ind_off = 0x4000;
+    const std::vector<u8> ind_table = bucketTable(ind, 0x14, vsize);
+    const u64 ctr_off = ind_off + ind_table.size();
+    std::vector<u8> ctrex;
+    auto addCtr = [&](u64 off, u8 plain_flag, u32 gen) {
+        u8 e[0x10] = {};
+        w64(e, off);
+        e[8] = plain_flag;
+        w32(e + 0xC, gen);
+        ctrex.insert(ctrex.end(), e, e + 0x10);
+    };
+    addCtr(0, 0, 5);           // patch data, generation 5
+    addCtr(0x400, 0, 9);       // rest of the patch data and the relocation table, generation 9
+    addCtr(0xC00, 1, 0);       // a stretch stored in the clear
+    addCtr(0x1000, 0, 9);
+    const std::vector<u8> ctr_table = bucketTable(ctrex, 0x10, ctr_off);
+
+    std::vector<u8> upd_plain(ctr_off + ctr_table.size(), 0);
+    std::memcpy(&upd_plain[0], patch.data(), patch.size());
+    std::memcpy(&upd_plain[ind_off], ind_table.data(), ind_table.size());
+    std::memcpy(&upd_plain[ctr_off], ctr_table.data(), ctr_table.size());
+    u8 upd_fsh[0x200] = {};
+    ivfc(upd_fsh, level_off, level_size);
+    upd_fsh[4] = 4;   // AesCtrEx (BKTR)
+    w64(upd_fsh + 0x100, ind_off);
+    w64(upd_fsh + 0x108, ind_table.size());
+    std::memcpy(upd_fsh + 0x110, "BKTR", 4);
+    w32(upd_fsh + 0x114, 1);
+    w32(upd_fsh + 0x118, static_cast<u32>(ind.size() / 0x14));
+    w64(upd_fsh + 0x120, ctr_off);
+    w64(upd_fsh + 0x128, ctr_table.size());
+    std::memcpy(upd_fsh + 0x130, "BKTR", 4);
+    w32(upd_fsh + 0x134, 1);
+    w32(upd_fsh + 0x138, static_cast<u32>(ctrex.size() / 0x10));
+    const u8 upd_upper_le[8] = {0x03, 0, 0, 0, 0x55, 0x66, 0x77, 0x08};   // generation 3, secure value
+    std::memcpy(upd_fsh + 0x140, upd_upper_le, 8);
+    u8 upd_upper[8];
+    for (int j = 0; j < 8; ++j) upd_upper[j] = upd_upper_le[7 - j];
+
+    std::vector<u8> upd_sec = upd_plain;
+    // Subsections: each its generation in counter bytes 4..7; the subsection table with the section's own.
+    for (size_t k = 0; k < ctrex.size() / 0x10; ++k) {
+        const u8* e = &ctrex[k * 0x10];
+        u64 a = 0, b = 0;
+        for (int i = 7; i >= 0; --i) a = (a << 8) | e[i];
+        if (k + 1 < ctrex.size() / 0x10) {
+            for (int i = 7; i >= 0; --i) b = (b << 8) | ctrex[(k + 1) * 0x10 + i];
+        } else {
+            b = ctr_off;
+        }
+        if (e[8]) continue;
+        u8 up[8];
+        std::memcpy(up, upd_upper, 4);
+        const u32 gen = static_cast<u32>(e[0xC] | (e[0xD] << 8) | (e[0xE] << 16) | (e[0xF] << 24));
+        for (int i = 0; i < 4; ++i) up[4 + i] = static_cast<u8>(gen >> (24 - 8 * i));
+        ctrAt(upd_key, up, kSec + a, &upd_sec[a], static_cast<size_t>(b - a));
+    }
+    ctrAt(upd_key, upd_upper, kSec + ctr_off, &upd_sec[ctr_off], ctr_table.size());
+    const auto upd_nca = wrapNca(ks, upd_key, upd_sec, upd_fsh);
+
+    // Base alone still works, and refuses the update's section.
+    nca::Source view;
+    std::string why;
+    const nca::Source bsrc = sourceOf(base_nca), usrc = sourceOf(upd_nca);
+    NCHECK(nca::openRomfs(bsrc, ks, nullptr, view, why));
+    NCHECK(!nca::openRomfs(usrc, ks, nullptr, view, why));
+
+    NCHECK(nca::openPatchedRomfs(bsrc, usrc, ks, nullptr, view, why));
+    if (!why.empty()) std::printf("  bktr: %s\n", why.c_str());
+    NCHECK(view.size == level_size);
+    std::vector<u8> got(static_cast<size_t>(level_size));
+    NCHECK(view.read && view.read(0, got.data(), got.size()));
+    NCHECK(std::memcmp(got.data(), &expect[level_off], got.size()) == 0);
+    // Reads across relocation and subsection boundaries, unaligned.
+    u8 small[0x123];
+    NCHECK(view.read(0x5000 - level_off - 7, small, sizeof(small)));
+    NCHECK(std::memcmp(small, &expect[0x5000 - 7], sizeof(small)) == 0);
+    NCHECK(view.read(0xA000 - level_off - 0x51, small, sizeof(small)));
+    NCHECK(std::memcmp(small, &expect[0xA000 - 0x51], sizeof(small)) == 0);
+    // Wrong update key: refused, not garbage.
+    KeySet wrong = ks;
+    wrong.key_area_key_application[2][0] ^= 1;
+    NCHECK(!nca::openPatchedRomfs(bsrc, usrc, wrong, nullptr, view, why));
+    return g_fail - fails_before;
+}
+
 } // namespace
 
 int runNcaTests() {
@@ -217,6 +417,8 @@ int runNcaTests() {
         NCHECK(!extract(nca, ks, none, out, why));
         NCHECK(why.find("title.keys") != std::string::npos);
     }
+
+    bktrTests(ks);
 
     std::printf(g_fail ? "nca: %d FAILURE(S)\n" : "nca: all checks passed\n", g_fail);
     return g_fail;

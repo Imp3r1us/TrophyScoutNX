@@ -4,7 +4,7 @@
 set -e
 out=/tmp/tscout
 mkdir -p "$out" switch-output/pc-check
-g++ -std=c++17 -O2 -Isource tests/analyze_main.cpp source/nso.cpp source/analyzer.cpp source/engines.cpp source/romfs.cpp source/il2cpp.cpp source/reflist.cpp source/hook.cpp -o "$out/analyze_main"
+g++ -std=c++17 -O2 -Isource tests/analyze_main.cpp source/nso.cpp source/analyzer.cpp source/engines.cpp source/romfs.cpp source/il2cpp.cpp source/reflist.cpp source/hook.cpp source/json.cpp -o "$out/analyze_main"
 for d in switch-output/work/*/; do
     tid=$(basename "$d")
     if [ -s "$d/global-metadata.dat" ]; then

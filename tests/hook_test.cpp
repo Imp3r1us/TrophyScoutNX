@@ -88,14 +88,51 @@ int runHookTests() {
     r.bits = 0x4790A74;
     r.achievements = {{"Moon_Cloak1", 7, "Loophole Maneuvers", "Released a Moon Ancestor", true}, {"Game_Completed", 13, "", "", false}};
     const std::string list = hook::trophyList(r, "01002E700C366000", "COCOON");
-    HCHECK(list.find("\"target\": \"0x80\", \"builds\": {\"5D8B61D234DCE809\": \"main+4790A74\"}") != std::string::npos);
-    HCHECK(list.find("\"target\": \"0x20\", \"builds\": {\"5D8B61D234DCE809\": \"main+4790A75\"}") != std::string::npos);
-    HCHECK(list.find("\"name\": \"Loophole Maneuvers\", \"desc\": \"Released a Moon Ancestor\", \"points\": 10, \"hidden\": true,") != std::string::npos);
+    HCHECK(list.find("\"target\": \"0x80\", \"builds\": { \"5D8B61D234DCE809\": \"main+4790A74\" }") != std::string::npos);
+    HCHECK(list.find("\"target\": \"0x20\", \"builds\": { \"5D8B61D234DCE809\": \"main+4790A75\" }") != std::string::npos);
+    HCHECK(list.find("\"name\": \"Loophole Maneuvers\",\n      \"desc\": \"Released a Moon Ancestor\",\n      \"points\": 10,\n      \"hidden\": true,") != std::string::npos);
     HCHECK(list.find("\"name\": \"Game Completed\"") != std::string::npos);
+    HCHECK(list.find("\"created_list\": true") != std::string::npos);
 
     // probe_ lines of an events file stay out of TrophyNX's list.
     r.achievements.push_back({"probe_ACH_CAT", 20, "", "", false});
     HCHECK(hook::trophyList(r, "01002E700C366000", "COCOON").find("probe") == std::string::npos);
+    r.achievements.pop_back();
+
+    // Merging into a hand-made list: its save rules and fields stay, a matching achievement keeps its rule (the
+    // hook's beside it), one without a rule takes the hook's, the rest are added; unmerging gives the list back.
+    {
+        const std::string hand =
+            "{\n  \"title_id\": \"01002E700C366000\",\n  \"name\": \"COCOON\",\n  \"reader\": \"es3\",\n"
+            "  \"achievements\": [\n"
+            "    { \"id\": \"loophole\", \"name\": \"Loophole Maneuvers!\", \"points\": 25, \"rule\": { \"type\": \"flag\", \"path\": \"moon/1\", \"target\": 1.5e1 } },\n"
+            "    { \"id\": \"game_completed\", \"name\": \"Done\", \"points\": 50 },\n"
+            "    { \"id\": \"hours\", \"name\": \"Ten hours\", \"rule\": { \"type\": \"playtime_hours\", \"target\": 10 } }\n"
+            "  ],\n  \"x\": [1, 2, \"\\u00e9\\n\"]\n}\n";
+        std::string merged, why;
+        hook::MergeStats st;
+        HCHECK(hook::mergeList(hand, r, "01002E700C366000", "COCOON", merged, st, why));
+        HCHECK(st.kept == 3 && st.beside == 1 && st.filled == 1 && st.added == 0);
+        HCHECK(merged.find("\"path\": \"moon/1\", \"target\": 1.5e1 }") != std::string::npos);   // number text kept
+        HCHECK(merged.find("\"_hook_rule\": { \"type\": \"memory\"") != std::string::npos);
+        HCHECK(merged.find("\"reader\": \"es3\"") != std::string::npos);
+        HCHECK(merged.find("\"created_list\": false") != std::string::npos);
+        // Installing again replaces the hook's part instead of adding it twice.
+        std::string again;
+        HCHECK(hook::mergeList(merged, r, "01002E700C366000", "COCOON", again, st, why));
+        HCHECK(again == merged);
+        std::string back;
+        bool remove_file = true;
+        HCHECK(hook::unmergeList(merged, back, remove_file, why));
+        HCHECK(!remove_file);
+        HCHECK(back.find("_hook_rule") == std::string::npos && back.find("trophyscout") == std::string::npos);
+        HCHECK(back.find("\"id\": \"game_completed\", \"name\": \"Done\", \"points\": 50 }") != std::string::npos);
+        HCHECK(back.find("\"x\": [1, 2, \"\xC3\xA9\\n\"]") != std::string::npos);
+        // A list made by the hook alone goes away.
+        HCHECK(hook::unmergeList(list, back, remove_file, why) && remove_file);
+        // Not JSON: refused, the file stays as it is.
+        HCHECK(!hook::mergeList("{ \"achievements\": [ }", r, "01002E700C366000", "COCOON", merged, st, why));
+    }
 
     // GameMaker event cave (Katana ZERO, checked with objdump): bit 0 and bit 14 of the array after the counter.
     {

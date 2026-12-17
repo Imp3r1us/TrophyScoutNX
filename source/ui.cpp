@@ -392,10 +392,17 @@ ResultTab buildHookTab(const hook::Result* r, const std::string& why, const std:
         addWrapped(L, ">> " + status, 3);
         L.push_back("");
     }
+    auto checks = [&]() {
+        if (!r || r->checks.empty()) return;
+        L.push_back("Checks:");
+        for (const auto& c : r->checks) addWrapped(L, std::string(c.ok ? "  ok    " : "  FAIL  ") + c.name + ": " + c.detail, 8);
+        L.push_back("");
+    };
     if (!r || !r->ok) {
         L.push_back("No unlock hook for this game.");
         addWrapped(L, "Why: " + (r ? r->why : why), 5);
         L.push_back("");
+        checks();
         L.push_back("Unlock hooks are made for Unity il2cpp and Unreal Engine games whose achievements");
         L.push_back("are an enum or a name passed to a method that unlocks (Cocoon: TriggerAchievementUnlock,");
         L.push_back("DQ I & II: RequestUnlockAchievement, Hollow Knight: AwardAchievement(\"KEY\")).");
@@ -410,6 +417,8 @@ ResultTab buildHookTab(const hook::Result* r, const std::string& why, const std:
     }
     L.push_back(installed ? "Installed: yes  (press Y twice to uninstall)" : "Installed: no  (press Y twice to install)");
     L.push_back("Build    : " + r->build_id_full + "  (only this version of the game)");
+    L.push_back("");
+    checks();
     if (r->record) {
         L.push_back("");
         L.push_back(fmt("RECORDING: %zu GameMaker events and scripts each count their runs.", r->hooks.size()));
@@ -434,14 +443,16 @@ ResultTab buildHookTab(const hook::Result* r, const std::string& why, const std:
     }
     L.push_back(fmt("Memory   : bits at main+%llX, call counter (u32) at main+%llX",
                     static_cast<unsigned long long>(r->bits), static_cast<unsigned long long>(r->counter)));
-    if (r->by_name) {
+    if (r->by_name && r->bits >= r->counter + 8) {
         L.push_back(fmt("By name  : the game passes names; hash of the last one at main+%llX",
                         static_cast<unsigned long long>(r->counter + 4)));
+    } else if (r->by_name) {
+        L.push_back("By name  : the game passes names (no room to keep the last one's hash)");
     }
     L.push_back("");
     addWrapped(L, "Install writes atmosphere/exefs_patches/TrophyScout_<id>/" + r->build_id_full +
-                      ".ips and switch/TrophyNX/games/<id>.json (it replaces TrophyNX's list for this game; "
-                      "an existing one is kept as .json.bak). Restart the game after. TrophyNX needs "
+                      ".ips and adds the hook's achievements to switch/TrophyNX/games/<id>.json: the list's own rules "
+                      "stay (copy as .json.bak), uninstall takes out only what the hook added. Restart the game after. TrophyNX needs "
                       "Atmosphere's cheats on to read the bits. Only unlocks from then on are seen.", 0);
     addWrapped(L, "Package (README + same files, for a PC): " + package_dir, 0);
     addWrapped(L, "If TrophyNX already reads this game's save, keep its list: it sees past progress, the hook only "

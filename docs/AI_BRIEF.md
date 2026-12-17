@@ -1,7 +1,7 @@
 # TrophyScout — brief for another AI
 
 Written to hand this project to another assistant without the history. Everything below is the state at
-version **0.14.2** (Dec 2026). "Tested in-game" means checked on a real console; everything else is checked
+version **0.15.0** (Dec 2026). "Tested in-game" means checked on a real console; everything else is checked
 on a PC only.
 
 ## 1. What it is, and the goal
@@ -26,8 +26,9 @@ on a PC only.
    hints, possible AES keys, dynamic symbols (achievement / save / crypto), engine detection.
 4. **Read the game's files (RomFS)** per engine: Unity il2cpp `global-metadata.dat` (names, enums named after
    achievements), Unity Mono assemblies, GameMaker `data.win` strings, Godot `.pck`, Unity assets, and files
-   named after achievements/saves. **Limitation:** mounting the RomFS *with its update* always fails
-   (`2002-3001`), so it falls back to decrypting the **base game's** NCA: update changes are missing.
+   named after achievements/saves. Mounting the RomFS *with its update* always fails (`2002-3001`), so since
+   0.15 it decrypts the update's **BKTR patch** (relocation bucket tree + AES-CTR-EX subsections) over the
+   base game's NCA itself; the base game alone is the fallback. Tested on synthetic NCAs only so far.
 5. **Import a PC/PS4 list** if present: `sdmc:/switch/TrophyScout/lists/<TID>.txt` (`id | name | desc | hidden`),
    made on a PC by `tools/fetch_steam.py <appid|name> --tid <TID>` from Steam's community page. Used to name
    things and as the id set for by-name hooks.
@@ -56,10 +57,13 @@ read it:
 - **The moved instruction:** an `adrp` is rewritten for its new address, and a bare `ret` is replayed. Other
   PC-relative first instructions are refused.
 - **Memory:** the slack after `.bss`, up to the page end. It's only 0–4095 bytes, which is a real limit. It
-  holds a `u32` call counter, a last-name hash when hooking by name, then one bit per achievement.
-- **The TrophyNX list** written with the hook has one `memory` rule per achievement (`u8`, `cmp "&"`, the bit's
-  mask). An existing TrophyNX list is kept as `.json.bak` and put back on uninstall. **Open problem:** this
-  *replaces* the save-based list instead of merging with it.
+  holds a `u32` call counter, a last-name hash when hooking by name, then one bit per achievement (packed).
+  When tight: counter on a 4-byte boundary, then no hash, then fewer ids.
+- **The TrophyNX list:** one `memory` rule per achievement (`u8`, `cmp "&"`, the bit's mask), **merged** into
+  the existing list since 0.15 (`source/json.cpp` keeps key order and number text). TrophyNX takes one rule per
+  achievement: a matched one (same id or name) keeps its rule and gets the hook's as an inert `_hook_rule`; one
+  without a rule takes it (`_hook_filled`); the rest are appended with `"_source": "trophyscout-hook"`.
+  Uninstall removes exactly those. `.json.bak` is a safety copy.
 - **Two kinds of hook:**
   - *By number:* the function takes an enum or integer in register wN. Bit N is set when N < limit.
   - *By name:* the function takes a string. The cave hashes it with FNV-1a (UTF-16 units for C#
@@ -99,16 +103,16 @@ Fixes in 0.14.x:
   count; per image: methods in the image = module count). If no table can be counted, a fallback checks that
   property accessors are mostly `ldr/str x0-relative; ret` at their own slot. If the check fails, no hook is
   made.
-- **Metadata from memory:** the − check scans the running game's readable, non-code memory through `dmnt:cht`
+- **Metadata from the update itself (0.15):** the BKTR reader gives the update's `global-metadata.dat`.
+- **Metadata from memory (fallback):** the − check scans the running game's readable, non-code memory through `dmnt:cht`
   (query 65104, read 65102) for the il2cpp header (`0xFAB11BAF`, version, (offset, size) pairs). It writes the
-  copy to `work/<TID>/global-metadata.mem.dat`, plus a `.mem.build` marker per build. The analysis then uses
-  that copy.
+  copy to `work/<TID>/global-metadata.mem.dat`, plus a `.mem.build` marker. The analysis uses that copy only
+  when the marker equals main's full build id.
   - Ittle Dew's copy matched exactly (26648 = 26648), and the hook built on the PC targets
     `GlobalProfile.UnlockAchivement`, which has 16 callers and uses its parameter.
   - The copy on the console worked once; the version with the folder fix (0.14.2) isn't tested yet.
-- **Not done, the cleaner fix:** read the update's RomFS properly (BKTR / patch RomFS: an IndirectStorage
-  relocation tree merging base and patch, plus AES-CTR-EX counters per subsection). That would also fix the
-  analysis of updated games, not just hooks.
+- **Checks:** every verdict comes with structured checks (Hook tab, log, analysis report): metadata counts,
+  candidates refused for a PC-relative first instruction or 0 callers, bytes free vs needed, matched PC ids.
 
 ## 5. Results so far (honest)
 
@@ -157,7 +161,7 @@ For those games the only way left is save-based rules, or rules on game state fo
 | `source/il2cpp.cpp` | Metadata parser, v23–v31 layouts. |
 | `source/livecheck.cpp` | The − check: dmnt, counters, recording diff, metadata dump. |
 | `source/exefs_switch.cpp` | Reading main and the RomFS on console. |
-| `source/nca.cpp`, `source/keys.cpp` | Decryption. |
+| `source/nca.cpp`, `source/keys.cpp` | Decryption, including the update's BKTR patch RomFS. |
 | `source/analyzer.cpp`, `source/engines.cpp`, `source/scanner.cpp` | Analysis. |
 | `source/main.cpp` | The flow and choice of hook finder. |
 | `source/ui.cpp` | Tabs. |
@@ -169,11 +173,11 @@ For those games the only way left is save-based rules, or rules on game state fo
 
 ## 8. Most useful next steps (by expected gain)
 
-1. **Read the update's RomFS (BKTR).** Removes the metadata mismatch at its root and improves the analysis of
-   every updated game.
-2. **Merge, don't replace.** Write the hook's `memory` rules into the existing TrophyNX list next to its save
-   rules.
+1. **Confirm BKTR on a real console** (Ittle Dew: the log should say "update applied over the base game" and
+   the metadata check "method counts match" without pressing −).
+2. **TrophyNX: two rules per achievement** (an `any` of save + memory), so `_hook_rule` becomes live. Needs a
+   TrophyNX change; its repo is read-only from here.
 3. **More RAM for bits.** The page slack after `.bss` can be under 150 bytes. Options: clear bits with
-   `dmnt` write (65103), keep fewer names, or find another writable area.
+   `dmnt` write (65103), or find another writable area.
 4. **Fewer per-game checks:** make the − check report everything needed (patched, calls, last name, metadata
    status) so one log read settles a game.

@@ -39,9 +39,17 @@ struct Achievement {
     bool hidden = false;
 };
 
+// One pre-flight check, shown at the top of the Hook tab and in the log: what passed and what refused the hook.
+struct Check {
+    std::string name;     // "metadata", "first instruction", "callers", "memory after .bss", "code room", "ids"
+    bool ok = true;
+    std::string detail;   // "method counts 24572 vs 26648", "3 left out (PC-relative)", "124 bytes free, 127 needed"
+};
+
 struct Result {
     bool ok = false;
     std::string why;                    // when !ok
+    std::vector<Check> checks;
     std::vector<std::string> log;       // what was looked at and why each candidate was kept or left out
 
     std::string build_id_full;          // hex of the significant bytes: the .ips file name
@@ -61,19 +69,33 @@ struct Result {
 Result make(const std::string& main_nso, const std::vector<u8>& metadata,
             const std::vector<std::string>& string_ids = std::vector<std::string>());
 
-// TrophyNX game list with one "memory" achievement per enum member.
+// TrophyNX game list with one "memory" achievement per enum member (the hook's alone).
 std::string trophyList(const Result& r, const std::string& title_id, const std::string& game_name);
+
+// Adds the hook to an existing TrophyNX list (existing empty: a new list). An achievement the list already has
+// (same id or name) keeps its rule, with the hook's beside it as "_hook_rule" (TrophyNX takes one rule per
+// achievement); one without a rule takes the hook's; the others are added with "_source": "trophyscout-hook".
+// unmergeList takes out exactly that (remove_file: the list was the hook's alone).
+struct MergeStats {
+    size_t kept = 0;     // achievements the list had
+    size_t added = 0;    // new, with the hook's rule
+    size_t filled = 0;   // had no rule, took the hook's
+    size_t beside = 0;   // kept their rule, the hook's beside it
+};
+bool mergeList(const std::string& existing, const Result& r, const std::string& title_id, const std::string& game_name,
+               std::string& out, MergeStats& st, std::string& why);
+bool unmergeList(const std::string& existing, std::string& out, bool& remove_file, std::string& why);
 
 // Writes <dir>/atmosphere/exefs_patches/TrophyScout_<TID>/<build>.ips, <dir>/switch/TrophyNX/games/<TID>.json
 // and <dir>/README.txt: the same tree as the SD card's root.
 bool writeFiles(const Result& r, const std::string& dir, const std::string& title_id, const std::string& game_name,
-                std::string& why, bool readme = true);
+                std::string& why, bool readme = true, bool with_list = true);
 
-// On the SD card itself (root "sdmc:"). install() keeps a TrophyNX list that isn't ours as <TID>.json.bak and
-// uninstall() puts it back.
+// On the SD card itself (root "sdmc:"). install() adds the hook to TrophyNX's list for the game (mergeList; the
+// list as it was is copied to <TID>.json.bak first) and uninstall() takes the hook's part out again.
 bool installed(const Result& r, const std::string& root, const std::string& title_id);
 bool install(const Result& r, const std::string& root, const std::string& title_id, const std::string& game_name,
-             std::string& why);
+             std::string& why, MergeStats* stats = nullptr);
 bool uninstall(const Result& r, const std::string& root, const std::string& title_id, std::string& why);
 
 // hook.txt in the package (and on the SD card's copy, switch/TrophyScout/hooks/<TID>/): what the console's
@@ -128,6 +150,12 @@ struct NativeName {
 bool demangleFirst(const std::string& mangled, NativeName& out);
 std::vector<u32> cstrCaveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, bool wide, const std::vector<u32>& table,
                               u32 displaced, u64 back);
+
+// Adds a check (or updates the one of that name) and logs it.
+void addCheck(Result& r, const std::string& name, bool ok, const std::string& detail);
+// After any make*(): the checks the log tells (candidates left out for a PC-relative first instruction or no
+// callers, no room for code or bits), and the hook itself.
+void summarize(Result& r);
 
 // Exposed for the tests.
 std::vector<u32> gmStringCaveCode(u64 cave, u64 counter, u64 bits, const std::vector<u32>& table, u32 displaced, u64 back);

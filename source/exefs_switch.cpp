@@ -306,15 +306,48 @@ bool openMounted(u64 title_id, GameFiles& out, std::string& why) {
     return true;
 }
 
-struct RawState {
+// One open NCA (its content storage stays open while the game's files are read).
+struct NcaFile {
     NcmContentStorage cs {};
     NcmContentId id {};
     bool cs_open = false;
-    ~RawState() {
+    ~NcaFile() {
         if (cs_open) ncmContentStorageClose(&cs);
-        ncmExit();
     }
 };
+struct NcmSession {
+    ~NcmSession() { ncmExit(); }
+};
+
+bool openNca(const ProgramNca& p, std::shared_ptr<NcmSession> session, nca::Source& src, std::string& why) {
+    auto f = std::make_shared<NcaFile>();
+    f->id = p.id;
+    Result rc = ncmOpenContentStorage(&f->cs, p.storage);
+    if (R_FAILED(rc)) {
+        why += p.label + " content storage " + rcText(rc) + "; ";
+        return false;
+    }
+    f->cs_open = true;
+    s64 size = 0;
+    if (R_FAILED(ncmContentStorageGetSizeFromContentId(&f->cs, &size, &f->id)) || size <= 0) {
+        why += p.label + " NCA size; ";
+        return false;
+    }
+    src.size = static_cast<u64>(size);
+    src.read = [f, session](u64 off, void* buf, size_t n) {
+        constexpr size_t kMax = 0x100000;
+        for (size_t done = 0; done < n;) {
+            const size_t part = (n - done < kMax) ? n - done : kMax;
+            if (R_FAILED(ncmContentStorageReadContentIdFile(&f->cs, static_cast<u8*>(buf) + done, part, &f->id,
+                                                            static_cast<s64>(off + done)))) {
+                return false;
+            }
+            done += part;
+        }
+        return true;
+    };
+    return true;
+}
 
 bool openRaw(u64 title_id, GameFiles& out, std::string& why) {
     KeySet ks;
@@ -327,41 +360,39 @@ bool openRaw(u64 title_id, GameFiles& out, std::string& why) {
         why += "ncm " + rcText(rc) + "; ";
         return false;
     }
-    auto raw = std::make_shared<RawState>();   // its destructor calls ncmExit
-    ProgramNca p;
-    if (!findProgramNca(title_id, "base game", p)) {
+    auto session = std::make_shared<NcmSession>();   // ncmExit once nothing reads anymore
+    ProgramNca base, update;
+    if (!findProgramNca(title_id, "base game", base)) {
         why += "no base game program NCA; ";
         return false;
     }
-    raw->id = p.id;
-    rc = ncmOpenContentStorage(&raw->cs, p.storage);
-    if (R_FAILED(rc)) {
-        why += "content storage " + rcText(rc) + "; ";
-        return false;
-    }
-    raw->cs_open = true;
-    s64 size = 0;
-    if (R_FAILED(ncmContentStorageGetSizeFromContentId(&raw->cs, &size, &raw->id)) || size <= 0) {
-        why += "NCA size; ";
-        return false;
-    }
-    nca::Source src;
-    src.size = static_cast<u64>(size);
-    src.read = [raw](u64 off, void* buf, size_t n) {
-        constexpr size_t kMax = 0x100000;
-        for (size_t done = 0; done < n;) {
-            const size_t part = (n - done < kMax) ? n - done : kMax;
-            if (R_FAILED(ncmContentStorageReadContentIdFile(&raw->cs, static_cast<u8*>(buf) + done, part, &raw->id,
-                                                            static_cast<s64>(off + done)))) {
-                return false;
-            }
-            done += part;
-        }
-        return true;
-    };
+    nca::Source base_src;
+    if (!openNca(base, session, base_src, why)) return false;
+    auto logLine = [](const std::string& l) { applog::write("%s", l.c_str()); };
+
+    // With its update: the update's RomFS is a BKTR patch over the base game's (matches the update's main).
     nca::Source view;
     std::string w;
-    if (!nca::openRomfs(src, ks, ticketTitleKey, view, w, [](const std::string& l) { applog::write("%s", l.c_str()); })) {
+    bool patched = false;
+    nca::Source upd_src;
+    if (findProgramNca(title_id + 0x800, "update", update) && openNca(update, session, upd_src, w)) {
+        patched = nca::openPatchedRomfs(base_src, upd_src, ks, ticketTitleKey, view, w, logLine);
+        if (!patched) {
+            applog::write("  romfs: update over the base game: %s", w.c_str());
+            why += "update (BKTR): " + w + "; ";
+        }
+    }
+    if (patched) {
+        GameFiles tmp;
+        if (romfs::open(view.size, view.read, tmp, w)) {
+            out = std::move(tmp);
+            out.how = "update applied over the base game (BKTR), decrypted with prod.keys";
+            return true;
+        }
+        applog::write("  romfs: update over the base game: %s", w.c_str());
+        why += "patched RomFS: " + w + "; ";
+    }
+    if (!nca::openRomfs(base_src, ks, ticketTitleKey, view, w, logLine)) {
         why += "base game NCA: " + w + "; ";
         return false;
     }
@@ -369,7 +400,8 @@ bool openRaw(u64 title_id, GameFiles& out, std::string& why) {
         why += "RomFS: " + w + "; ";
         return false;
     }
-    out.how = "base game NCA, decrypted with prod.keys (update changes not included)";
+    out.how = update.label.empty() ? "base game NCA, decrypted with prod.keys"
+                                   : "base game NCA, decrypted with prod.keys (update changes not included)";
     return true;
 }
 

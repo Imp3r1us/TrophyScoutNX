@@ -332,4 +332,264 @@ bool openRomfs(const Source& src, const KeySet& ks, const TicketLookup& ticket, 
     return false;
 }
 
+namespace {
+
+// Section of an NCA: its header fields and the section key (after prepare()).
+struct OpenedSection {
+    Section sec;
+    u8 fsh[0x200];
+    u8 key[16];
+};
+
+bool findRomfsSection(const Source& src, const KeySet& ks, const TicketLookup& ticket, bool want_patch, OpenedSection& out,
+                      std::string& why, const std::function<void(const std::string&)>& note) {
+    u8 hdr[kHeaderSize];
+    if (!prepare(src, ks, ticket, hdr, out.key, why, note)) return false;
+    for (int i = 0; i < 4; ++i) {
+        const u8* entry = hdr + 0x240 + i * 0x10;
+        const u8* fsh = hdr + 0x400 + i * 0x200;
+        Section sec;
+        sec.start = static_cast<u64>(rd32(entry)) * kMediaUnit;
+        sec.end = static_cast<u64>(rd32(entry + 4)) * kMediaUnit;
+        if (sec.end <= sec.start || sec.end > src.size) continue;
+        sec.fs_type = fsh[2];
+        sec.hash_type = fsh[3];
+        sec.enc_type = fsh[4];
+        if (sec.fs_type != 0) continue;   // RomFS
+        if ((sec.enc_type == 4) != want_patch) {
+            why = want_patch ? "the update's RomFS isn't a BKTR patch" : "the RomFS is an update patch (BKTR)";
+            continue;
+        }
+        if (!want_patch && sec.enc_type != 1 && sec.enc_type != 3) {
+            why = "unsupported RomFS encryption";
+            continue;
+        }
+        if (sec.hash_type != 3 || std::memcmp(fsh + 0x8, "IVFC", 4) != 0) {
+            why = "RomFS without an IVFC header";
+            continue;
+        }
+        if (rd64(fsh + 0x148 + 8) != 0 || rd64(fsh + 0x178 + 8) != 0) {
+            why = "the RomFS section is sparse or compressed (not supported)";
+            continue;
+        }
+        for (int j = 0; j < 8; ++j) sec.ctr_high[j] = fsh[0x140 + 7 - j];
+        out.sec = sec;
+        std::memcpy(out.fsh, fsh, sizeof(out.fsh));
+        note(str("  nca: RomFS in section %llu, encryption %llu, 0x%llX bytes", i, sec.enc_type, sec.end - sec.start));
+        why.clear();
+        return true;
+    }
+    if (why.empty()) why = "no RomFS section in this NCA";
+    return false;
+}
+
+// A bucket tree (fs header: "BKTR", version, entry count; table: node storage, then entry sets of 0x4000 bytes,
+// each a 0x10 header (index, count, end offset) and its entries). Only the entries are kept, in order.
+constexpr u64 kNodeSize = 0x4000;
+
+bool readBucketTree(const std::function<bool(u64, u8*, size_t)>& read, u64 table_off, u64 table_size, const u8* header,
+                    size_t entry_size, std::vector<u8>& entries, u64& end_offset, std::string& why) {
+    entries.clear();
+    end_offset = 0;
+    if (std::memcmp(header, "BKTR", 4) != 0) {
+        why = "bucket tree without its BKTR header";
+        return false;
+    }
+    const s32 count = static_cast<s32>(rd32(header + 8));
+    if (count < 0 || count > 4000000) {
+        why = "bucket tree with a wrong entry count";
+        return false;
+    }
+    if (count == 0) return true;
+    const u64 per_set = (kNodeSize - 0x10) / entry_size;
+    const u64 sets = (static_cast<u64>(count) + per_set - 1) / per_set;
+    const u64 per_node = (kNodeSize - 0x10) / 8;
+    u64 l2 = 0;
+    if (sets > per_node) {
+        const u64 nodes = (sets + per_node - 1) / per_node;
+        if (nodes > per_node) {
+            why = "bucket tree too large";
+            return false;
+        }
+        l2 = (sets - (per_node - (nodes - 1)) + per_node - 1) / per_node;
+    }
+    const u64 entry_storage = (1 + l2) * kNodeSize;
+    if (entry_storage + sets * kNodeSize > table_size) {
+        why = "bucket tree larger than its table";
+        return false;
+    }
+    u8 l1[0x10];
+    if (!read(table_off, l1, sizeof(l1))) {
+        why = "can't read a bucket tree";
+        return false;
+    }
+    end_offset = rd64(l1 + 8);
+    std::vector<u8> set(kNodeSize);
+    entries.reserve(static_cast<size_t>(count) * entry_size);
+    u64 left = static_cast<u64>(count);
+    for (u64 k = 0; k < sets; ++k) {
+        if (!read(table_off + entry_storage + k * kNodeSize, set.data(), set.size())) {
+            why = "can't read a bucket tree";
+            return false;
+        }
+        const u32 index = rd32(set.data()), n = rd32(set.data() + 4);
+        const u64 want = left < per_set ? left : per_set;
+        if (index != k || n != want) {
+            why = "bucket tree entry set doesn't decrypt (wrong key or layout)";
+            return false;
+        }
+        entries.insert(entries.end(), set.begin() + 0x10, set.begin() + 0x10 + static_cast<long>(n * entry_size));
+        left -= n;
+    }
+    return true;
+}
+
+// The update's RomFS: an indirect storage (virtual offset -> base RomFS section or the patch's own data) over
+// the base section, the patch data decrypted per subsection (AES-CTR-EX: the counter's generation comes from
+// the subsection, the rest as plain CTR).
+struct Patched {
+    Source base_src, update_src;
+    OpenedSection base, upd;
+    std::unique_ptr<SectionReader> base_rd;
+    std::vector<u8> indirect;   // 0x14 per entry: virtual offset, physical offset, storage index
+    u64 indirect_end = 0;
+    std::vector<u8> ctrex;      // 0x10 per entry: offset, encryption (0 on, 1 off), reserved, generation
+    u64 ctrex_end = 0;
+    std::vector<u8> buf;
+
+    size_t nInd() const { return indirect.size() / 0x14; }
+    size_t nCtr() const { return ctrex.size() / 0x10; }
+
+    // [off, off+n) of the update section (from its start), through the subsections.
+    bool readPatch(u64 off, u8* out, size_t n) {
+        while (n) {
+            // The last subsection starting at or before off.
+            size_t lo = 0, hi = nCtr();
+            while (hi - lo > 1) {
+                const size_t mid = (lo + hi) / 2;
+                if (rd64(&ctrex[mid * 0x10]) <= off) lo = mid; else hi = mid;
+            }
+            if (nCtr() == 0 || rd64(&ctrex[lo * 0x10]) > off) return false;
+            const u8* e = &ctrex[lo * 0x10];
+            const u64 sub_end = lo + 1 < nCtr() ? rd64(&ctrex[(lo + 1) * 0x10]) : ctrex_end;
+            if (off >= sub_end) return false;
+            const size_t part = static_cast<size_t>(sub_end - off < n ? sub_end - off : n);
+            const u64 abs = upd.sec.start + off;
+            const u64 begin = abs & ~static_cast<u64>(0xF);
+            const u64 end = (abs + part + 0xF) & ~static_cast<u64>(0xF);
+            const size_t len = static_cast<size_t>(end - begin);
+            if (buf.size() < len) buf.resize(len);
+            if (end > update_src.size || !update_src.read(begin, buf.data(), len)) return false;
+            if (e[8] == 0) {   // encrypted
+                u8 iv[16];
+                std::memcpy(iv, upd.sec.ctr_high, 4);
+                const u32 gen = rd32(e + 0xC);
+                for (int i = 0; i < 4; ++i) iv[4 + i] = static_cast<u8>(gen >> (24 - 8 * i));
+                u64 ctr = begin >> 4;
+                for (int i = 15; i >= 8; --i) {
+                    iv[i] = static_cast<u8>(ctr & 0xFF);
+                    ctr >>= 8;
+                }
+                crypto::aesCtrCrypt(upd.key, iv, buf.data(), len);
+            }
+            std::memcpy(out, buf.data() + (abs - begin), part);
+            out += part;
+            off += part;
+            n -= part;
+        }
+        return true;
+    }
+
+    // [off, off+n) of the patched section's virtual space.
+    bool readVirtual(u64 off, u8* out, size_t n) {
+        while (n) {
+            size_t lo = 0, hi = nInd();
+            while (hi - lo > 1) {
+                const size_t mid = (lo + hi) / 2;
+                if (rd64(&indirect[mid * 0x14]) <= off) lo = mid; else hi = mid;
+            }
+            if (nInd() == 0 || rd64(&indirect[lo * 0x14]) > off) return false;
+            const u8* e = &indirect[lo * 0x14];
+            const u64 virt = rd64(e), phys = rd64(e + 8);
+            const u32 storage = rd32(e + 0x10);
+            const u64 next = lo + 1 < nInd() ? rd64(&indirect[(lo + 1) * 0x14]) : indirect_end;
+            if (off >= next) return false;
+            const size_t part = static_cast<size_t>(next - off < n ? next - off : n);
+            const u64 at = phys + (off - virt);
+            bool ok;
+            if (storage == 0) ok = base_rd->read(base.sec.start + at, out, part);
+            else if (storage == 1) ok = readPatch(at, out, part);
+            else ok = false;
+            if (!ok) return false;
+            out += part;
+            off += part;
+            n -= part;
+        }
+        return true;
+    }
+};
+
+} // namespace
+
+bool openPatchedRomfs(const Source& base, const Source& update, const KeySet& ks, const TicketLookup& ticket, Source& out,
+                      std::string& why, const Log& log) {
+    auto note = [&](const std::string& s) {
+        if (log) log(s);
+    };
+    auto st = std::make_shared<Patched>();
+    st->base_src = base;
+    st->update_src = update;
+    note("  nca: update NCA");
+    if (!findRomfsSection(update, ks, ticket, true, st->upd, why, note)) {
+        why = "update: " + why;
+        return false;
+    }
+    note("  nca: base game NCA");
+    if (!findRomfsSection(base, ks, ticket, false, st->base, why, note)) {
+        why = "base game: " + why;
+        return false;
+    }
+    st->base_rd.reset(new SectionReader(st->base_src, st->base.sec, st->base.key));
+
+    const u8* fsh = st->upd.fsh;
+    const u64 ind_off = rd64(fsh + 0x100), ind_size = rd64(fsh + 0x108);
+    const u64 ctr_off = rd64(fsh + 0x120), ctr_size = rd64(fsh + 0x128);
+    const u64 sec_size = st->upd.sec.end - st->upd.sec.start;
+    if (ind_off + ind_size > sec_size || ctr_off + ctr_size > sec_size) {
+        why = "update: BKTR tables out of the section";
+        return false;
+    }
+    // The subsection table: plain CTR, the section's own counter.
+    Section plain_sec = st->upd.sec;
+    plain_sec.enc_type = 3;
+    SectionReader plain(st->update_src, plain_sec, st->upd.key);
+    auto plainRead = [&](u64 off, u8* b, size_t n) { return plain.read(st->upd.sec.start + off, b, n); };
+    if (!readBucketTree(plainRead, ctr_off, ctr_size, fsh + 0x130, 0x10, st->ctrex, st->ctrex_end, why)) {
+        why = "update: subsection table: " + why;
+        return false;
+    }
+    if (st->ctrex_end == 0 || st->ctrex_end > ctr_off) st->ctrex_end = ctr_off;
+    // The relocation table: through the subsections (plain CTR as a fallback).
+    std::string w;
+    auto exRead = [&](u64 off, u8* b, size_t n) { return st->readPatch(off, b, n); };
+    if (!readBucketTree(exRead, ind_off, ind_size, fsh + 0x110, 0x14, st->indirect, st->indirect_end, w) &&
+        !readBucketTree(plainRead, ind_off, ind_size, fsh + 0x110, 0x14, st->indirect, st->indirect_end, why)) {
+        why = "update: relocation table: " + w;
+        return false;
+    }
+    note(str("  nca: BKTR: %llu relocations, %llu subsections, 0x%llX bytes", st->nInd(), st->nCtr(), st->indirect_end));
+
+    const u64 level_off = rd64(fsh + 0x90), level_size = rd64(fsh + 0x98);
+    if (level_off + level_size > st->indirect_end) {
+        why = "update: RomFS level out of range";
+        return false;
+    }
+    out.size = level_size;
+    out.read = [st, level_off](u64 off, void* b, size_t n) {
+        return st->readVirtual(level_off + off, static_cast<u8*>(b), n);
+    };
+    why.clear();
+    return true;
+}
+
 } // namespace nca
