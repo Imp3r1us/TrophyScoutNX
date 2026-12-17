@@ -91,7 +91,7 @@ match its 18 Switch values (the 18th, `Moon_Bullet3`, isn't on Steam).
 
 Fetched lists are for your own use: `lists/` is in `.gitignore`.
 
-## Unlock hooks (Unity il2cpp games)
+## Unlock hooks (Unity il2cpp and Unreal Engine games)
 
 Some games keep no trace of their achievements in the save: on Switch the unlock goes to a platform
 layer that records nothing. For Unity il2cpp games the app can make an **unlock hook** by itself:
@@ -118,9 +118,29 @@ find a missing one. Without a PC list the names are only the ids found in the ga
 
 Unity 2017-2018 games (metadata v23 / v24.0 / v24.1) keep every method in one table; it's found too.
 
+**Unreal Engine games** have no metadata file, but main keeps Unreal's reflection data, which is enough:
+
+- every `UENUM` with its values (UHT's `FEnumeratorParam` arrays: `"EAchievement::ACHIEVEMENT_DQ1_FIELD", 1`);
+  enums made of condition kinds (members named `..._COUNT`) are left out, and so are the members after
+  `COUNT` / `MAX` (markers);
+- every `UFUNCTION`'s exec thunk (name / pointer pairs). For the ones whose name unlocks, the thunk is
+  followed to the C++ function it calls with the enum byte in `w1`; UHT's parameter list must show a
+  parameter of the achievement enum's type (`RequestUnlockAchievement(AchievementId: EAchievement)`);
+- nothing else may call or point to that function (empty functions can be merged). On Switch it is often
+  an empty stub (`ret`): the cave sets the bit and returns.
+
+Steam lists whose ids are only numbered (`ACHIEVEMENT_00` .. `ACHIEVEMENT_47`) name the achievements by the
+enum's order when the names don't match (DRAGON QUEST I & II HD-2D: 48 of 48, checked by hand).
+
 Tested on the PC with the copied files (not yet in-game): COCOON (enum, 18), BALL x PIT (`AchMgr.Earn(AchType)`,
 64), Hollow Knight (by name: `SwitchPlatform.PushAchievementUnlock` and two award methods, 63 names),
-Blasphemous (by name: `GrantAchievement`, 45 names; its progress achievements go through another method).
+Blasphemous (by name: `GrantAchievement`, 45 names; its progress achievements go through another method),
+DRAGON QUEST I & II HD-2D Remake (Unreal: `RequestUnlockAchievement(EAchievement)`, 48; the achievements counted
+through `CountupAchievementValue` may not pass there: check the call counter after one).
+
+Not hookable automatically (checked): native games (their unlock code is game-specific: War in the North
+builds an id table at startup, 01001DC025BC4000's `Achievements` class is never called), OCTOPATH II (its
+achievements are labels, no id enum), It Takes Two (AngelScript), DAVE THE DIVER (an event counter enum).
 
 **When not to install one:** installing replaces TrophyNX's list for the game. If TrophyNX already reads the
 game's save (its own list for Hollow Knight, Blasphemous and BALL x PIT does), keep that list: it counts past
@@ -131,8 +151,8 @@ Limits: only unlocks after the patch is installed are seen; a game update change
 hook again; methods that start with a
 PC-relative instruction are skipped. The enum names are only a draft: rename them in the list.
 
-On a PC: `sh tests/hook_games.sh` makes the hooks for every `switch-output/work/<id>/` that has
-`main_copy.nso` and `global-metadata.dat`.
+On a PC: `sh tests/hook_games.sh` makes the hooks for every `switch-output/work/<id>/` that has a
+`main_copy.nso` (Unity games also need `global-metadata.dat` there).
 
 ## Checking on a PC
 
