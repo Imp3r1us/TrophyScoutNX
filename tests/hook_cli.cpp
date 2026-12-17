@@ -1,6 +1,6 @@
 // PC: makes the unlock hook from a copied main + global-metadata.dat, like the console app does.
 // Usage: hook_cli <main_copy.nso> <global-metadata.dat or - for Unreal> <out_dir> <TITLEID> [name] [reference list.txt]
-//        hook_cli <main_copy.nso> events=<events file> <out_dir> <TITLEID> [name] [reference list.txt]   (GameMaker)
+//        hook_cli <main_copy.nso> events=<events file>[+<global-metadata.dat>] <out_dir> <TITLEID> [name] [list.txt]
 //        hook_cli <main_copy.nso> record <out_dir> <TITLEID> [name]                                     (GameMaker)
 //        hook_cli <main_copy.nso> gamemaker <out_dir> <TITLEID> [name] [reference list.txt]   (achievement script, else record)
 #include "analyzer.h"
@@ -20,7 +20,17 @@ int main(int argc, char** argv) {
     const std::string a2 = argv[2];
     std::vector<hook::EventSpec> events;
     if (a2.rfind("events=", 0) == 0) {
-        FILE* fp = std::fopen(a2.c_str() + 7, "rb");
+        std::string path = a2.substr(7);
+        const size_t plus = path.find('+');   // events=<file>+<global-metadata.dat> (Unity methods)
+        if (plus != std::string::npos) {
+            if (FILE* mp = std::fopen(path.c_str() + plus + 1, "rb")) {
+                u8 buf[65536];
+                for (size_t n; (n = std::fread(buf, 1, sizeof(buf), mp)) > 0;) m.insert(m.end(), buf, buf + n);
+                std::fclose(mp);
+            }
+            path.resize(plus);
+        }
+        FILE* fp = std::fopen(path.c_str(), "rb");
         if (!fp) return 1;
         std::string text;
         char buf[4096];
@@ -30,6 +40,12 @@ int main(int argc, char** argv) {
         if (!hook::parseEvents(text, events, why)) {
             std::printf("events file: %s\n", why.c_str());
             return 1;
+        }
+    } else if (a2.rfind("record+", 0) == 0) {   // record+<global-metadata.dat>: Unity recording
+        if (FILE* mp = std::fopen(a2.c_str() + 7, "rb")) {
+            u8 buf[65536];
+            for (size_t n; (n = std::fread(buf, 1, sizeof(buf), mp)) > 0;) m.insert(m.end(), buf, buf + n);
+            std::fclose(mp);
         }
     } else if (a2 != "-" && a2 != "record" && a2 != "gamemaker" && a2 != "native") {
         FILE* fp = std::fopen(argv[2], "rb");
@@ -50,11 +66,11 @@ int main(int argc, char** argv) {
             if (!e.id.empty()) ids.push_back(e.id);
         }
     }
-    hook::Result r = a2 == "record"   ? hook::makeRecord(argv[1])
+    hook::Result r = a2.rfind("record", 0) == 0 ? hook::makeRecord(argv[1], m)
                      : a2 == "gamemaker" ? hook::makeGameMaker(argv[1], ids)
                      : a2 == "native"    ? hook::makeNative(argv[1], ids)
                      : events.empty() ? hook::make(argv[1], m, ids)
-                                      : hook::makeEvents(argv[1], events);
+                                      : hook::makeEvents(argv[1], events, m);
     if (r.ok && !events.empty()) {   // events files use the list's own ids
         for (auto& x : r.achievements) {
             for (const auto& y : l.entries) {

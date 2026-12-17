@@ -1,0 +1,42 @@
+0100005027A18000|nolist|app|none|the game unlocks by name, but no names are known: add its PC list (tools/fetch_steam.py)
+0100005027A18000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+0100005027A18000|list|app|hook: 38 names (System.String)|0x1EA1720 w1 0x1EA1A70 w1 0x482EBE0 w1
+0100005027A18000|list|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+010017A0128C4000|nolist|app|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+010017A0128C4000|list|app|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+01001DC025BC4000|nolist|app|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+010026300BA4A000|nolist|app|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+010026300BA4A000|list|app|hook: 46 names (string object)|0xC8EC40 w0
+0100307018934000|nolist|app|none|the game unlocks by name, but no names are known: add its PC list (tools/fetch_steam.py)
+0100307018934000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+0100307018934000|list|app|hook: 13 names (System.String)|0x1B41300 w1
+0100307018934000|list|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+01004D501F078000|nolist|app|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+01005CA01580E000|nolist|app|hook: 64 numbers|0x88EC40 w1
+01005CA01580E000|list|app|hook: 64 numbers|0x88EC40 w1
+01006FD0080B2000|nolist|app|hook: 64 System.Int32 trophyId|0x48F980 w1 0xE348C0 w1
+01006FD0080B2000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+01006FD0080B2000|list|app|hook: 54 System.Int32 trophyId|0x48F980 w1 0xE348C0 w1
+01006FD0080B2000|list|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+01007B5017A12000|nolist|app|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+01007B5017A12000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+01007B5017A12000|list|app|hook: 50 names (Unreal FName)|0x28A30C8 w2
+01007B5017A12000|list|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+010081B01777C000|nolist|app|hook: 64 System.Int32 trophyID|0x4479C30 w1
+010081B01777C000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+010092A0172E4000|nolist|app|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+010092A0172E4000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+0100A1C00359C000|nolist|app|hook: 18 names (string object)|0xB9AC90 w0
+0100A1C00359C000|list|app|hook: 27 names (string object)|0xB9AC90 w0
+0100C3801C786000|nolist|app|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+0100C3801C786000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+0100C3801C786000|list|app|hook: 85 names (Unreal FName)|0x9472CC w2
+0100C3801C786000|list|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+0100D810170D0000|nolist|app|none|no method with code on Switch takes an achievement enum, name or number and unlocks (see the log)
+0100D810170D0000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+0100D810170D0000|list|app|none|no method with code on Switch takes an achievement enum, name or number and unlocks (see the log)
+0100D810170D0000|list|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+0100E66006406000|nolist|app|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+0100E66006406000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+0100E66006406000|list|app|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+0100E66006406000|list|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri

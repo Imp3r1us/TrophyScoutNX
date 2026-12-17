@@ -57,6 +57,166 @@ u16 Metadata::rd16(u64 at) const {
     return static_cast<u16>(m_[at] | (m_[at + 1] << 8));
 }
 
+s32 Metadata::rdIndex(u64 at, u32 width) const {
+    if (width == 1) {
+        if (at >= m_.size()) return -1;
+        return m_[at] == 0xFF ? -1 : m_[at];
+    }
+    if (width == 2) {
+        const u16 v = rd16(at);
+        return v == 0xFFFF ? -1 : v;
+    }
+    return rds32(at);
+}
+
+namespace {
+
+u32 widthFor(u32 count) { return count <= 0xFF ? 1 : count <= 0xFFFF ? 2 : 4; }
+
+} // namespace
+
+// Unity 6 (v35+): layouts from the version and, from v38, the header's per-table counts. Section order (each
+// {offset, size} before v38, {offset, size, count} from it): stringLiteral, stringLiteralData, string, events,
+// properties, methods, parameterDefaultValues, fieldDefaultValues, fieldAndParameterDefaultValueData,
+// fieldMarshaledSizes, parameters, fields, genericParameters, genericParameterConstraints, genericContainers,
+// nestedTypes, interfaces, vtableMethods, interfaceOffsets, typeDefinitions, [v104+ typeInlineArrays], images.
+// Widths (Cpp2IL's reading of il2cpp): v38 Type / TypeDefinition / GenericContainer, v39 Parameter, v104
+// interface / event / property / nested type, v105 Method, v106 Field / GenericParameter / DefaultValueData.
+bool Metadata::loadV35(std::string& why) {
+    const u32 v = version_;
+    const u32 stride = v >= 38 ? 12 : 8;
+    auto sec = [&](u32 i, u64& off, u64& size, u32& count) {
+        const u64 at = 8 + static_cast<u64>(i) * stride;
+        off = rd32(at);
+        size = rd32(at + 4);
+        count = stride == 12 ? rd32(at + 8) : 0;
+        return off + size <= m_.size();
+    };
+    u64 o[32] = {}, z[32] = {};
+    u32 c[32] = {};
+    const u32 n_sections = v >= 104 ? 22 : 21;
+    for (u32 i = 0; i < n_sections; ++i) {
+        if (!sec(i, o[i], z[i], c[i])) {
+            why = "metadata tables out of range";
+            return false;
+        }
+    }
+    enum { kStr = 2, kEvents = 3, kProps = 4, kMethods = 5, kFdv = 7, kData = 8, kParams = 10, kFields = 11,
+           kGParams = 12, kGCont = 14, kNested = 15, kIfaceOff = 18, kTypes = 19 };
+    const u32 kImages = v >= 104 ? 21 : 20;
+
+    u32 w_gc = 4, w_event = 4, w_prop = 4, w_nested = 4, w_io = 4;
+    if (v >= 38) {
+        if (c[kIfaceOff] == 0 || z[kIfaceOff] % c[kIfaceOff] != 0 || z[kIfaceOff] / c[kIfaceOff] <= 4) {
+            // No interface offsets to measure the binary's type index by: try the widths in turn below.
+            w_type_ = 0;
+        } else {
+            w_type_ = static_cast<u32>(z[kIfaceOff] / c[kIfaceOff] - 4);
+        }
+        w_td_ = widthFor(c[kTypes]);
+        w_gc = widthFor(c[kGCont]);
+        if (v >= 39) w_param_ = widthFor(c[kParams]);
+        if (v >= 104) {
+            w_io = widthFor(c[kIfaceOff]);
+            w_event = widthFor(c[kEvents]);
+            w_prop = widthFor(c[kProps]);
+            w_nested = widthFor(c[kNested]);
+        }
+        if (v >= 105) w_method_ = widthFor(c[kMethods]);
+        if (v >= 106) {
+            w_field_ = widthFor(c[kFields]);
+            w_data_ = widthFor(c[kData]);
+        }
+    }
+    (void)kGParams;
+
+    str_off_ = o[kStr];
+    str_size_ = z[kStr];
+    meth_off_ = o[kMethods];
+    fdv_off_ = o[kFdv];
+    fdv_size_ = z[kFdv];
+    data_off_ = o[kData];
+    data_size_ = z[kData];
+    par_off_ = o[kParams];
+    fld_off_ = o[kFields];
+    td_off_ = o[kTypes];
+    img_off_ = o[kImages];
+
+    const u32 type_widths_to_try[] = {1, 2, 4};
+    for (u32 wt : type_widths_to_try) {
+        if (w_type_ != 0 && wt != w_type_) continue;
+        const u32 T = wt;
+        // Type definition: name, namespace, byval, declaring, parent (T each), generic container, flags,
+        // field, method, event, property, nested, interfaces, vtable (4), interface offsets, 8 u16 counts
+        // (method, property, field, event, nested, vtable, interfaces, interface offsets), bitfield, token.
+        u32 at = 8;
+        td_byval_ = at;
+        at += 3 * T + w_gc + 4;
+        td_field_start_ = at;
+        at += w_field_;
+        td_method_start_ = at;
+        at += w_method_ + w_event + w_prop + w_nested + w_io + 4 + w_io;
+        td_method_count_ = at;
+        td_field_count_ = at + 4;
+        td_rec_ = at + 16 + 8;
+        // Method: name, declaring type (TD), return type (T), return parameter token, parameter start (P),
+        // generic container, token, flags, iflags, slot, parameter count.
+        m_decl_ = 4;
+        m_pstart_ = 4 + w_td_ + T + 4;
+        m_token_ = m_pstart_ + w_param_ + w_gc;
+        m_flags_ = m_token_ + 4;
+        m_pcount_ = m_token_ + 10;
+        m_rec_ = m_token_ + 12;
+        fld_rec_ = 4 + T + 4;
+        par_type_ = 8;
+        par_rec_ = 8 + T;
+        fdv_rec_ = w_field_ + T + w_data_;
+        fdv_data_ = w_field_ + T;
+        // Image: name, assembly, first type (TD), type count, exported start (TD), exported count, entry point
+        // (method), token, attribute start, attribute count.
+        img_type_start_ = 8;
+        img_type_count_ = 8 + w_td_;
+        img_rec_ = 8 + w_td_ + 4 + w_td_ + 4 + w_method_ + 4 + 8;
+
+        const bool sizes_fit = td_rec_ && z[kTypes] % td_rec_ == 0 && z[kMethods] % m_rec_ == 0 &&
+                               z[kFields] % fld_rec_ == 0 && z[kParams] % par_rec_ == 0 && z[kFdv] % fdv_rec_ == 0 &&
+                               z[kImages] % img_rec_ == 0;
+        if (!sizes_fit) continue;
+        td_count_ = static_cast<size_t>(z[kTypes] / td_rec_);
+        m_count_ = static_cast<size_t>(z[kMethods] / m_rec_);
+        fld_count_ = static_cast<size_t>(z[kFields] / fld_rec_);
+        par_count_ = static_cast<size_t>(z[kParams] / par_rec_);
+        img_count_ = static_cast<size_t>(z[kImages] / img_rec_);
+        if (v >= 38 && (td_count_ != c[kTypes] || m_count_ != c[kMethods] || fld_count_ != c[kFields] ||
+                        par_count_ != c[kParams] || img_count_ != c[kImages])) {
+            continue;
+        }
+        // Every type's fields and methods in range, every method's declaring type and parameters.
+        bool ok = true;
+        for (size_t t = 0; t < td_count_ && ok; ++t) {
+            const u64 r = td_off_ + t * td_rec_;
+            const s32 fs = rdIndex(r + td_field_start_, w_field_);
+            const u32 fc = rd16(r + td_field_count_);
+            ok = rd32(r) < str_size_ && (fs < 0 ? fc == 0 : static_cast<u64>(fs) + fc <= fld_count_);
+        }
+        for (size_t i = 0; i < m_count_ && ok; ++i) {
+            const u64 r = meth_off_ + i * m_rec_;
+            const s32 decl = rdIndex(r + m_decl_, w_td_);
+            const s32 ps = rdIndex(r + m_pstart_, w_param_);
+            const u32 pc = rd16(r + m_pcount_);
+            ok = rd32(r) < str_size_ && decl >= 0 && static_cast<size_t>(decl) < td_count_ &&
+                 (pc == 0 || (ps >= 0 && static_cast<u64>(ps) + pc <= par_count_)) && (rd32(r + m_token_) >> 24) == 0x06;
+        }
+        if (!ok) continue;
+        w_type_ = T;
+        methods_ok_ = true;
+        old_methods_ = false;
+        return true;
+    }
+    why = "unexpected record sizes for metadata v" + std::to_string(v);
+    return false;
+}
+
 std::string Metadata::str(u32 index) const {
     if (index >= str_size_) return std::string();
     const char* p = reinterpret_cast<const char*>(&m_[str_off_ + index]);
@@ -72,10 +232,11 @@ bool Metadata::load(std::vector<u8> bytes, std::string& why) {
         return false;
     }
     version_ = rd32(4);
-    if (version_ < 23 || version_ > 31) {
+    if ((version_ < 23 || version_ > 31) && (version_ < 35 || version_ > 107)) {
         why = "metadata version " + std::to_string(version_) + " not supported";
         return false;
     }
+    if (version_ >= 35) return loadV35(why);
     auto table = [&](u32 at, u64& off, u64& size) {
         off = rd32(at);
         size = rd32(at + 4);
@@ -190,10 +351,10 @@ TypeDef Metadata::type(size_t i) const {
     const u64 r = td_off_ + i * td_rec_;
     t.name = str(rd32(r));
     t.ns = str(rd32(r + 4));
-    t.byval_type = rds32(r + td_byval_);
-    t.field_start = rds32(r + td_field_start_);
+    t.byval_type = rdIndex(r + td_byval_, w_type_);
+    t.field_start = rdIndex(r + td_field_start_, w_field_);
     t.field_count = rd16(r + td_field_count_);
-    t.method_start = rds32(r + td_method_start_);
+    t.method_start = rdIndex(r + td_method_start_, w_method_);
     t.method_count = rd16(r + td_method_count_);
     return t;
 }
@@ -203,8 +364,8 @@ MethodDef Metadata::method(size_t i) const {
     if (!methods_ok_ || i >= m_count_) return d;
     const u64 r = meth_off_ + i * m_rec_;
     d.name = str(rd32(r));
-    d.declaring_type = rds32(r + 4);
-    d.param_start = rds32(r + m_pstart_);
+    d.declaring_type = rdIndex(r + m_decl_, w_td_);
+    d.param_start = rdIndex(r + m_pstart_, w_param_);
     d.param_count = rd16(r + m_pcount_);
     d.token = rd32(r + m_token_);
     d.flags = rd16(r + m_flags_);
@@ -217,7 +378,7 @@ ParamDef Metadata::param(size_t i) const {
     if (i >= par_count_) return p;
     const u64 r = par_off_ + i * par_rec_;
     p.name = str(rd32(r));
-    p.type = rds32(r + par_type_);
+    p.type = rdIndex(r + par_type_, w_type_);
     return p;
 }
 
@@ -226,8 +387,8 @@ ImageDef Metadata::image(size_t i) const {
     if (i >= img_count_) return d;
     const u64 r = img_off_ + i * img_rec_;
     d.name = str(rd32(r));
-    d.type_start = rds32(r + 8);
-    d.type_count = rd32(r + 12);
+    d.type_start = rdIndex(r + img_type_start_, w_td_);
+    d.type_count = rd32(r + img_type_count_);
     return d;
 }
 
@@ -244,10 +405,10 @@ std::string Metadata::imageOfType(s32 type_index) const {
 std::vector<Enum> Metadata::enums() const {
     std::vector<Enum> out;
     std::unordered_map<u32, u32> defaults;   // field index -> offset of its constant in the data blob
-    defaults.reserve(static_cast<size_t>(fdv_size_ / 12));
-    for (u64 i = 0; i < fdv_size_; i += 12) {
-        const s32 field = rds32(fdv_off_ + i);
-        const s32 data = rds32(fdv_off_ + i + 8);
+    defaults.reserve(static_cast<size_t>(fdv_size_ / fdv_rec_));
+    for (u64 i = 0; i + fdv_rec_ <= fdv_size_; i += fdv_rec_) {
+        const s32 field = rdIndex(fdv_off_ + i, w_field_);
+        const s32 data = rdIndex(fdv_off_ + i + fdv_data_, w_data_);
         if (field >= 0 && data >= 0) defaults[static_cast<u32>(field)] = static_cast<u32>(data);
     }
     auto fieldName = [&](u64 fi) { return str(rd32(fld_off_ + fi * fld_rec_)); };

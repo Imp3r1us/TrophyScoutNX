@@ -330,6 +330,193 @@ int bktrTests(const KeySet& ks) {
     return g_fail - fails_before;
 }
 
+
+// --- Compressed RomFS ([12.0.0+]: a bucket tree of LZ4 / zero / stored blocks over the IVFC data level) ---
+
+// A valid LZ4 block: `lit` literals, then a run of `run` copies of the last literal, then 8 literals.
+std::vector<u8> lz4Block(const std::vector<u8>& lit, size_t run, const std::vector<u8>& tail, std::vector<u8>& plain) {
+    std::vector<u8> o;
+    auto len = [&](size_t v) {
+        while (v >= 255) { o.push_back(255); v -= 255; }
+        o.push_back(static_cast<u8>(v));
+    };
+    const size_t ml = run - 4;
+    o.push_back(static_cast<u8>(((lit.size() >= 15 ? 15 : lit.size()) << 4) | (ml >= 15 ? 15 : ml)));
+    if (lit.size() >= 15) len(lit.size() - 15);
+    o.insert(o.end(), lit.begin(), lit.end());
+    o.push_back(1);
+    o.push_back(0);
+    if (ml >= 15) len(ml - 15);
+    o.push_back(static_cast<u8>((tail.size() >= 15 ? 15 : tail.size()) << 4));
+    if (tail.size() >= 15) len(tail.size() - 15);
+    o.insert(o.end(), tail.begin(), tail.end());
+    plain = lit;
+    plain.insert(plain.end(), run, lit.back());
+    plain.insert(plain.end(), tail.begin(), tail.end());
+    return o;
+}
+
+// The compressed data level: blocks, then the table. `expect` gets the decompressed view.
+std::vector<u8> compressedLevel(u8 fsh[0x200], std::vector<u8>& expect) {
+    std::vector<u8> level, ent;
+    expect.clear();
+    auto add = [&](u8 type, const std::vector<u8>& stored, const std::vector<u8>& plain) {
+        u8 e[0x18] = {};
+        w64(e, expect.size());
+        w64(e + 8, level.size());
+        e[0x10] = type;
+        w32(e + 0x14, static_cast<u32>(stored.size()));
+        ent.insert(ent.end(), e, e + 0x18);
+        level.insert(level.end(), stored.begin(), stored.end());
+        while (level.size() % 0x10) level.push_back(0xEE);
+        expect.insert(expect.end(), plain.begin(), plain.end());
+    };
+    std::vector<u8> lit(0x123), tail(8, 0x42), plain;
+    for (size_t i = 0; i < lit.size(); ++i) lit[i] = static_cast<u8>(i * 5 + 1);
+    add(3, lz4Block(lit, 0x2EDD, tail, plain), plain);                  // 0x3000 bytes from ~0x140
+    add(1, {}, std::vector<u8>(0x1000, 0));                              // zeros
+    std::vector<u8> raw(0x1000);
+    for (size_t i = 0; i < raw.size(); ++i) raw[i] = static_cast<u8>(0x80 ^ (i * 3));
+    add(0, raw, raw);                                                    // stored
+    std::vector<u8> lit2(20);
+    for (size_t i = 0; i < lit2.size(); ++i) lit2[i] = static_cast<u8>(0xC0 + i);
+    add(3, lz4Block(lit2, 0x1FDC, tail, plain), plain);                  // 0x2000 bytes
+    const u64 table_off = level.size();
+    const auto table = bucketTable(ent, 0x18, expect.size());
+    level.insert(level.end(), table.begin(), table.end());
+    w64(fsh + 0x178, table_off);
+    w64(fsh + 0x180, table.size());
+    std::memcpy(fsh + 0x188, "BKTR", 4);
+    w32(fsh + 0x18C, 1);
+    w32(fsh + 0x190, static_cast<u32>(ent.size() / 0x18));
+    return level;
+}
+
+int compressedTests(const KeySet& ks) {
+    int fails_before = g_fail;
+    u8 key[16];
+    fill(key, 16, 0x37);
+    const u64 kSec = 0xC00, level_off = 0x400;
+    const u8 upper_le[8] = {0x01, 0, 0, 0, 0x10, 0x20, 0x30, 0x40};
+    u8 upper[8];
+    for (int j = 0; j < 8; ++j) upper[j] = upper_le[7 - j];
+
+    // 1. A base game with a compressed RomFS.
+    u8 fsh[0x200] = {};
+    std::vector<u8> expect;
+    const auto level = compressedLevel(fsh, expect);
+    ivfc(fsh, level_off, level.size());
+    fsh[4] = 3;
+    std::memcpy(fsh + 0x140, upper_le, 8);
+    std::vector<u8> sec(level_off, 0x5A);
+    sec.insert(sec.end(), level.begin(), level.end());
+    sec.resize((sec.size() + 0x1FF) & ~static_cast<size_t>(0x1FF), 0);
+    ctrAt(key, upper, kSec, sec.data(), sec.size());
+    const auto nca_bytes = wrapNca(ks, key, sec, fsh);
+    const nca::Source src = sourceOf(nca_bytes);
+
+    nca::Source view;
+    std::string why;
+    std::string logged;
+    NCHECK(nca::openRomfs(src, ks, nullptr, view, why, [&](const std::string& l) { logged += l + "\n"; }));
+    if (!why.empty()) std::printf("  compressed: %s\n", why.c_str());
+    NCHECK(view.size == expect.size());
+    NCHECK(logged.find("2 LZ4 blocks, 1 stored, 1 zero") != std::string::npos);
+    std::vector<u8> got(expect.size());
+    NCHECK(view.read && view.read(0, got.data(), got.size()));
+    NCHECK(got == expect);
+    // Unaligned reads across block boundaries (LZ4 -> zeros -> stored -> LZ4), and one past the end.
+    u8 small[0x1801];
+    NCHECK(view.read(0x2FF0, small, sizeof(small)));
+    NCHECK(std::memcmp(small, &expect[0x2FF0], sizeof(small)) == 0);
+    NCHECK(view.read(0x4FFF, small, 0x20));
+    NCHECK(std::memcmp(small, &expect[0x4FFF], 0x20) == 0);
+    NCHECK(!view.read(expect.size() - 4, small, 8));
+
+    // An unknown block type is refused at open, not read as garbage.
+    {
+        u8 bad[0x200];
+        std::memcpy(bad, fsh, sizeof(bad));
+        std::vector<u8> lv = level;
+        // First entry's type byte: table at fsh 0x178, entries after the 0x4000 node and the 0x10 set header.
+        u64 table_off = 0;
+        for (int i = 7; i >= 0; --i) table_off = (table_off << 8) | fsh[0x178 + i];
+        lv[table_off + 0x4010 + 0x10] = 2;
+        std::vector<u8> s2(level_off, 0x5A);
+        s2.insert(s2.end(), lv.begin(), lv.end());
+        s2.resize((s2.size() + 0x1FF) & ~static_cast<size_t>(0x1FF), 0);
+        ctrAt(key, upper, kSec, s2.data(), s2.size());
+        const auto n2 = wrapNca(ks, key, s2, bad);
+        NCHECK(!nca::openRomfs(sourceOf(n2), ks, nullptr, view, why));
+        NCHECK(why.find("unknown type 2") != std::string::npos);
+    }
+
+    // 2. An update over BKTR whose own section is compressed: the patched data level is the compressed stream
+    //    (relocated from the patch), and the base game's compression flag no longer refuses it.
+    {
+        std::vector<u8> base_plain(level_off + 0x1000, 0x77);
+        u8 bfsh[0x200] = {};
+        ivfc(bfsh, level_off, 0x1000);
+        bfsh[4] = 3;
+        std::memcpy(bfsh + 0x140, upper_le, 8);
+        w64(bfsh + 0x180, 0x4000);   // compressed base: ignored under BKTR (relocations point at its raw data)
+        std::memcpy(bfsh + 0x188, "BKTR", 4);
+        std::vector<u8> bsec = base_plain;
+        ctrAt(key, upper, kSec, bsec.data(), bsec.size());
+        const auto base_nca = wrapNca(ks, key, bsec, bfsh);
+
+        u8 ufsh[0x200] = {};
+        std::vector<u8> uexpect;
+        const auto ulevel = compressedLevel(ufsh, uexpect);
+        const u64 lsize = ulevel.size();
+        ivfc(ufsh, level_off, lsize);
+        ufsh[4] = 4;
+        std::vector<u8> ind;
+        auto addInd = [&](u64 v, u64 p, u32 storage) {
+            u8 e[0x14] = {};
+            w64(e, v);
+            w64(e + 8, p);
+            w32(e + 0x10, storage);
+            ind.insert(ind.end(), e, e + 0x14);
+        };
+        addInd(0, 0, 0);
+        addInd(level_off, 0, 1);
+        const u64 data_size = (lsize + 0xF) & ~static_cast<u64>(0xF);
+        const u64 ind_off = data_size;
+        const auto ind_table = bucketTable(ind, 0x14, level_off + lsize);
+        const u64 ctr_off = ind_off + ind_table.size();
+        u8 c[0x10] = {};
+        w64(c, 0);
+        c[8] = 1;   // stored in the clear
+        const auto ctr_table = bucketTable(std::vector<u8>(c, c + 0x10), 0x10, ctr_off);
+        std::vector<u8> usec(ctr_off + ctr_table.size(), 0);
+        std::memcpy(usec.data(), ulevel.data(), ulevel.size());
+        std::memcpy(&usec[ind_off], ind_table.data(), ind_table.size());
+        std::memcpy(&usec[ctr_off], ctr_table.data(), ctr_table.size());
+        w64(ufsh + 0x100, ind_off);
+        w64(ufsh + 0x108, ind_table.size());
+        std::memcpy(ufsh + 0x110, "BKTR", 4);
+        w32(ufsh + 0x114, 1);
+        w32(ufsh + 0x118, 2);
+        w64(ufsh + 0x120, ctr_off);
+        w64(ufsh + 0x128, ctr_table.size());
+        std::memcpy(ufsh + 0x130, "BKTR", 4);
+        w32(ufsh + 0x134, 1);
+        w32(ufsh + 0x138, 1);
+        std::memcpy(ufsh + 0x140, upper_le, 8);
+        ctrAt(key, upper, kSec + ctr_off, &usec[ctr_off], ctr_table.size());
+        usec.resize((usec.size() + 0x1FF) & ~static_cast<size_t>(0x1FF), 0);
+        const auto upd_nca = wrapNca(ks, key, usec, ufsh);
+
+        NCHECK(nca::openPatchedRomfs(sourceOf(base_nca), sourceOf(upd_nca), ks, nullptr, view, why));
+        if (!why.empty()) std::printf("  compressed bktr: %s\n", why.c_str());
+        NCHECK(view.size == uexpect.size());
+        std::vector<u8> g2(uexpect.size());
+        NCHECK(view.read && view.read(0, g2.data(), g2.size()));
+        NCHECK(g2 == uexpect);
+    }
+    return g_fail - fails_before;
+}
 } // namespace
 
 int runNcaTests() {
@@ -419,6 +606,7 @@ int runNcaTests() {
     }
 
     bktrTests(ks);
+    compressedTests(ks);
 
     std::printf(g_fail ? "nca: %d FAILURE(S)\n" : "nca: all checks passed\n", g_fail);
     return g_fail;

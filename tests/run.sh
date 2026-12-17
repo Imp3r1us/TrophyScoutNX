@@ -5,10 +5,15 @@ set -e
 out=$(mktemp -d)
 python3 tests/make_test_nso.py "$out/test.nso"
 g++ -std=gnu++17 -fno-exceptions -fno-rtti -Wall -Wextra -O1 -Isource \
-    tests/host_test.cpp tests/nca_test.cpp tests/engines_test.cpp tests/hook_test.cpp tests/reflist_test.cpp tests/crypto_host.cpp \
+    tests/host_test.cpp tests/nca_test.cpp tests/engines_test.cpp tests/hook_test.cpp tests/reflist_test.cpp tests/il2cpp_test.cpp tests/crypto_host.cpp \
     source/nso.cpp source/scanner.cpp source/analyzer.cpp source/keys.cpp source/nca.cpp \
     source/romfs.cpp source/engines.cpp source/il2cpp.cpp source/hook.cpp source/json.cpp source/reflist.cpp -o "$out/host_test"
 "$out/host_test" "$out"
+
+# NACP names ([21.0.0+] Deflate-compressed titles): zlib's header from the Switch portlibs, the host's libz.
+g++ -std=gnu++17 -Wall -Wextra -O1 -Isource -idirafter /opt/devkitpro/portlibs/switch/include \
+    tests/nacp_test.cpp source/nacp_title.cpp /usr/lib/x86_64-linux-gnu/libz.so.1 -o "$out/nacp_test"
+"$out/nacp_test"
 
 # PC batch pipeline (pc/, docs/BATCH.md): unit tests, then the real binary end to end on synthetic games.
 g++ -std=gnu++17 -fno-exceptions -fno-rtti -Wall -Wextra -O1 -Isource -Ipc \
@@ -23,3 +28,10 @@ python3 tests/fetch_steam_test.py
 
 # Native (any engine) hook finder, end to end on a tiny libnx program.
 sh tests/native_test.sh
+
+# All-games hook table (tests/corpus.sh): only when a corpus of real games is mounted at /corpus
+# (docker run ... -v <corpus>:/corpus). A game that hooked in tests/corpus_baseline.txt and no longer does fails.
+if [ -d /corpus ]; then
+    sh tests/corpus.sh /corpus | tail -n +2 | grep -E "REGRESSION|gain|no regression|app path" || true
+    sh tests/corpus.sh /corpus > /dev/null
+fi

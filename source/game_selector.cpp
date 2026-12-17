@@ -2,6 +2,7 @@
 
 #include "applog.h"
 #include "exefs.h"
+#include "nacp_title.h"
 
 #include <switch.h>
 
@@ -149,56 +150,55 @@ void scanSdRoot(const std::string& root_dir, std::vector<GameTarget>& out_target
 
 namespace {
 
-// A NACP name as text: valid UTF-8 and no control characters. Garbage means a compressed NACP (19.0.0+ titles
-// read through the old call) or a bad read.
-bool validName(const char* p, size_t max) {
-    size_t n = 0;
-    while (n < max && p[n]) ++n;
-    if (n == 0) return false;
-    for (size_t i = 0; i < n;) {
-        const u8 c = static_cast<u8>(p[i]);
-        size_t len = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
-        if (len == 0 || i + len > n) return false;
-        if (len == 1 && c < 0x20) return false;
-        for (size_t k = 1; k < len; ++k) {
-            if ((static_cast<u8>(p[i + k]) & 0xC0) != 0x80) return false;
-        }
-        i += len;
-    }
-    return true;
-}
-
-bool nameFrom(NsApplicationControlData* ctrl, std::string& out) {
-    NacpLanguageEntry* lang = nullptr;
-    if (R_SUCCEEDED(nacpGetLanguageEntry(&ctrl->nacp, &lang)) && lang && validName(lang->name, sizeof(lang->name))) {
-        out = lang->name;
-        return true;
-    }
-    for (const auto& e : ctrl->nacp.lang) {
-        if (validName(e.name, sizeof(e.name))) {
-            out = e.name;
+// The name in the system's language, else any readable one. [21.0.0+] titles may keep their names
+// Deflate-compressed (nacp_title.h); libnx's language choice then runs on a copy with the plain entries.
+bool nameFrom(NsApplicationControlData* ctrl, std::string& out, std::string& diag) {
+    std::vector<u8> entries;
+    if (!nacp::titleEntries(reinterpret_cast<const u8*>(&ctrl->nacp), sizeof(ctrl->nacp), entries, diag)) return false;
+    const size_t count = entries.size() / nacp::kEntrySize;
+    std::unique_ptr<NacpStruct> plain(new (std::nothrow) NacpStruct);
+    if (plain) {
+        std::memcpy(plain.get(), &ctrl->nacp, sizeof(NacpStruct));
+        std::memset(plain->lang, 0, sizeof(plain->lang));
+        std::memcpy(plain->lang, entries.data(), std::min(entries.size(), sizeof(plain->lang)));
+        NacpLanguageEntry* lang = nullptr;
+        if (R_SUCCEEDED(nacpGetLanguageEntry(plain.get(), &lang)) && lang &&
+            nacp::validName(lang->name, sizeof(lang->name))) {
+            out = lang->name;
             return true;
         }
     }
+    for (size_t i = 0; i < count; ++i) {
+        const char* name = reinterpret_cast<const char*>(&entries[i * nacp::kEntrySize]);
+        if (nacp::validName(name, 0x200)) {
+            out = name;
+            return true;
+        }
+    }
+    diag += ", no readable name in it";
     return false;
 }
 
-bool readTitleName(u64 tid, NsApplicationControlData* ctrl, std::string& out) {
+bool readTitleName(u64 tid, NsApplicationControlData* ctrl, std::string& out, std::string& diag) {
     u64 actual = 0;
+    char buf[64];
     if (hosversionAtLeast(19, 0, 0)) {
         u32 unk = 0;
         std::memset(ctrl, 0, sizeof(*ctrl));
-        if (R_SUCCEEDED(nsGetApplicationControlData2(NsApplicationControlSource_Storage, tid, ctrl, sizeof(*ctrl), 0xFF,
-                                                     0, &actual, &unk)) &&
-            nameFrom(ctrl, out)) {
-            return true;
-        }
+        const Result rc = nsGetApplicationControlData2(NsApplicationControlSource_Storage, tid, ctrl, sizeof(*ctrl),
+                                                       0xFF, 0, &actual, &unk);
+        std::string d;
+        if (R_SUCCEEDED(rc) && nameFrom(ctrl, out, d)) return true;
+        std::snprintf(buf, sizeof(buf), "call 2: 0x%X, %llu bytes", rc, static_cast<unsigned long long>(actual));
+        diag = std::string(buf) + (R_SUCCEEDED(rc) ? ", " + d : "");
     }
     std::memset(ctrl, 0, sizeof(*ctrl));
-    if (R_SUCCEEDED(nsGetApplicationControlData(NsApplicationControlSource_Storage, tid, ctrl, sizeof(*ctrl), &actual)) &&
-        nameFrom(ctrl, out)) {
-        return true;
-    }
+    actual = 0;
+    const Result rc = nsGetApplicationControlData(NsApplicationControlSource_Storage, tid, ctrl, sizeof(*ctrl), &actual);
+    std::string d;
+    if (R_SUCCEEDED(rc) && nameFrom(ctrl, out, d)) return true;
+    std::snprintf(buf, sizeof(buf), "call 1: 0x%X, %llu bytes", rc, static_cast<unsigned long long>(actual));
+    diag += (diag.empty() ? "" : "; ") + std::string(buf) + (R_SUCCEEDED(rc) ? ", " + d : "");
     return false;
 }
 
@@ -239,8 +239,9 @@ void scanInstalledTitles(std::vector<GameTarget>& out_targets, std::string& out_
             std::string tid_str(tid_buf);
 
             std::string title_name = tid_str;
-            if (!readTitleName(tid, ctrl.get(), title_name)) {
-                applog::write("title %s: no readable name in its control data", tid_str.c_str());
+            std::string name_diag;
+            if (!readTitleName(tid, ctrl.get(), title_name, name_diag)) {
+                applog::write("title %s: no readable name in its control data (%s)", tid_str.c_str(), name_diag.c_str());
             }
 
             std::string safe_name = sanitizeFileName(title_name);

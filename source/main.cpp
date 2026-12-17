@@ -1,5 +1,6 @@
 #include "analyzer.h"
 #include "applog.h"
+#include "nca.h"
 #include "engines.h"
 #include "exefs.h"
 #include "game_selector.h"
@@ -10,7 +11,9 @@
 #include "scanner.h"
 #include "ui.h"
 
+#include <chrono>
 #include <switch.h>
+#include <malloc.h>
 #include <algorithm>
 #include <cstdio>
 #include <string>
@@ -34,6 +37,47 @@ void adjustListScroll(size_t selected, size_t total, size_t& scroll_offset) {
     } else if (selected >= scroll_offset + ui::kListVisibleRows) {
         scroll_offset = selected - ui::kListVisibleRows + 1;
     }
+}
+
+} // namespace
+
+extern "C" char* fake_heap_start;
+extern "C" char* fake_heap_end;
+
+namespace {
+
+// Heap still free: the part malloc hasn't taken from the system yet, plus its free blocks.
+u64 freeHeap() {
+    const struct mallinfo mi = mallinfo();
+    const u64 total = static_cast<u64>(fake_heap_end - fake_heap_start);
+    const u64 taken = static_cast<u64>(mi.arena);
+    return (total > taken ? total - taken : 0) + static_cast<u64>(mi.fordblks);
+}
+
+// Whether the hook step fits: main's image (to the end of .data), its largest compressed segment while it's
+// decompressed, the metadata, and as much again for its parsed tables, plus 32 MB for the rest. Logged either
+// way. A failed allocation aborts the homebrew (and with it hbloader), so this is checked first.
+bool hookFits(const std::string& work_nso, FILE* mf, bool applet_mode) {
+    NsoHeader h {};
+    u64 image = 0, seg = 0, md = 0;
+    if (FILE* nf = std::fopen(work_nso.c_str(), "rb")) {
+        if (std::fread(&h, sizeof(h), 1, nf) == 1) {
+            image = static_cast<u64>(h.data.memory_offset) + h.data.decompressed_size;
+            seg = std::max<u64>(h.text_file_size, std::max<u64>(h.rodata_file_size, h.data_file_size));
+        }
+        std::fclose(nf);
+    }
+    if (mf && std::fseek(mf, 0, SEEK_END) == 0) {
+        md = static_cast<u64>(std::ftell(mf));
+        std::fseek(mf, 0, SEEK_SET);
+    }
+    const u64 need = image + seg + 2 * md + (32ull << 20);
+    const u64 free_now = freeHeap();
+    applog::write("hook: needs about %llu MB (main %llu, segment %llu, metadata %llu x2, 32 spare), %llu MB free (%s)",
+                  static_cast<unsigned long long>(need >> 20), static_cast<unsigned long long>(image >> 20),
+                  static_cast<unsigned long long>(seg >> 20), static_cast<unsigned long long>(md >> 20),
+                  static_cast<unsigned long long>(free_now >> 20), applet_mode ? "applet" : "application");
+    return image != 0 && need <= free_now;
 }
 
 } // namespace
@@ -287,12 +331,27 @@ int main(int argc, char* argv[]) {
                                             keywords.size(), applet_mode);
                     GameFiles files;
                     std::string files_why;
+                    nca::resetCompressedStats();
+                    const auto scan_start = std::chrono::steady_clock::now();
                     if (exefs::openGameFiles(active_target.title_id, files, files_why)) {
                         engines::scanGameFiles(files, last_analysis, [&](double p, const std::string& what) {
                             ui::renderStageProgress(active_target.display_name, 6, 7,
                                                     "Searching the game's files (" + files.how + ")", what, p,
                                                     keywords.size(), applet_mode);
                         }, work_dir);
+                        const double secs =
+                            std::chrono::duration<double>(std::chrono::steady_clock::now() - scan_start).count();
+                        const nca::CompressedStats cs = nca::compressedStats();
+                        if (cs.blocks) {
+                            applog::write("romfs: searched in %.0f s; compressed blocks: %llu decompressed (%llu MB read in "
+                                          "%.1f s, %llu MB out in %.1f s), %llu reads from them",
+                                          secs, static_cast<unsigned long long>(cs.blocks),
+                                          static_cast<unsigned long long>(cs.read_bytes >> 20), cs.read_seconds,
+                                          static_cast<unsigned long long>(cs.out_bytes >> 20), cs.lz4_seconds,
+                                          static_cast<unsigned long long>(cs.calls));
+                        } else {
+                            applog::write("romfs: searched in %.0f s", secs);
+                        }
                     } else {
                         last_analysis.game_files_notes.push_back("Couldn't open the game's files: " + files_why);
                     }
@@ -425,6 +484,19 @@ int main(int argc, char* argv[]) {
                         hook_why = "not an installed game";
                     } else if (record || !events.empty() || (!mf && !unreal)) {   // only main: fine in applet mode too
                         const bool native = !record && events.empty();   // not Unity, Unreal or GameMaker
+                        // Unity events name methods (Class.Method), and Unity recording picks methods: the
+                        // metadata, read at its exact size.
+                        std::vector<u8> event_metadata;
+                        if (mf && (!events.empty() || (record && !gamemaker)) && std::fseek(mf, 0, SEEK_END) == 0) {
+                            const long size = std::ftell(mf);
+                            if (size > 0 && static_cast<unsigned long long>(size) < freeHeap() / 2) {
+                                event_metadata.resize(static_cast<size_t>(size));
+                                std::fseek(mf, 0, SEEK_SET);
+                                if (std::fread(event_metadata.data(), 1, event_metadata.size(), mf) != event_metadata.size()) {
+                                    event_metadata.clear();
+                                }
+                            }
+                        }
                         if (mf) std::fclose(mf);
                         ui::renderStageProgress(active_target.display_name, 6, 7,
                                                 native ? "Looking for an unlock hook"
@@ -448,9 +520,10 @@ int main(int argc, char* argv[]) {
                                 if (!x.id.empty()) ids.push_back(x.id);
                             }
                             for (const auto& x : last_analysis.achievement_ids) ids.push_back(x.text);
-                            last_hook = events_text.empty() ? hook::makeGameMaker(work_nso, ids) : hook::makeRecord(work_nso);
+                            last_hook = events_text.empty() ? hook::makeGameMaker(work_nso, ids)
+                                                                : hook::makeRecord(work_nso, event_metadata);
                         } else {
-                            last_hook = hook::makeEvents(work_nso, events);
+                            last_hook = hook::makeEvents(work_nso, events, event_metadata);
                         }
                         hook_tried = true;
                         // Names from the PC list: the line's id, without probe_ and a _2.. suffix.
@@ -493,34 +566,27 @@ int main(int argc, char* argv[]) {
                         } else {
                             applog::write("hook: none: %s", last_hook.why.c_str());
                         }
-                    } else if (applet_mode && [&] {
-                                   // Room in an applet: main's segments (no .bss) plus the metadata, up to 160 MB.
-                                   NsoHeader h {};
-                                   u64 need = 0;
-                                   if (FILE* nf = std::fopen(work_nso.c_str(), "rb")) {
-                                       if (std::fread(&h, sizeof(h), 1, nf) == 1)
-                                           need = static_cast<u64>(h.data.memory_offset) + h.data.decompressed_size;
-                                       std::fclose(nf);
-                                   }
-                                   if (mf && std::fseek(mf, 0, SEEK_END) == 0) {
-                                       need += static_cast<u64>(std::ftell(mf));
-                                       std::fseek(mf, 0, SEEK_SET);
-                                   }
-                                   applog::write("hook: needs about %llu MB", static_cast<unsigned long long>(need >> 20));
-                                   return need == 0 || need > (160ull << 20);
-                               }()) {
+                    } else if (!hookFits(work_nso, mf, applet_mode)) {
                         if (mf) std::fclose(mf);
-                        hook_why = "this game's main is too big for the album's memory: start the homebrew from a game (hold R)";
+                        hook_why = applet_mode
+                                       ? "not enough memory for this game's main in the album: start the homebrew from a game (hold R)"
+                                       : "not enough memory for this game's main";
                     } else {
                         ui::renderStageProgress(active_target.display_name, 6, 7, "Looking for an unlock hook",
                                                 "achievement enum, unlocking methods, free space in main", 0.5,
                                                 keywords.size(), applet_mode);
+                        // One allocation of the file's size (growing by doubling would need up to twice as much).
                         std::vector<u8> metadata;
-                        u8 buf[65536];
-                        for (size_t n; mf && (n = std::fread(buf, 1, sizeof(buf), mf)) > 0;) {
-                            metadata.insert(metadata.end(), buf, buf + n);
+                        if (mf) {
+                            std::fseek(mf, 0, SEEK_END);
+                            const long msize = std::ftell(mf);
+                            std::fseek(mf, 0, SEEK_SET);
+                            if (msize > 0) {
+                                metadata.resize(static_cast<size_t>(msize));
+                                metadata.resize(std::fread(metadata.data(), 1, metadata.size(), mf));
+                            }
+                            std::fclose(mf);   // none: Unreal
                         }
-                        if (mf) std::fclose(mf);   // none: Unreal
                         // Names for games that unlock by name: the PC list's ids first, then ids found in the game.
                         std::vector<std::string> ids;
                         for (const auto& r : last_analysis.reference) {

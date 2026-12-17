@@ -15,6 +15,7 @@ int runNcaTests();
 int runEngineTests();
 int runHookTests();
 int runReflistTests();
+int runIl2cppTests();
 
 #define CHECK(cond)                                                          \
     do {                                                                     \
@@ -67,6 +68,23 @@ int main(int argc, char** argv) {
     CHECK(!analyzer::looksLikeAchievementId("SteamAPI_ISteamUserStats_GetAchievementAndUnlockTime"));
     CHECK(analyzer::looksLikeAchievementId("ACHIEVEMENT_HERO_OF_LEGEND"));
     CHECK(analyzer::looksLikeAchievementId("ACH_12"));
+    // Seen on console (17 Dec 2026): ports' PS4/PS5/Xbox code and other code names taken for ids.
+    for (const char* x : {"PS4TrophyManager", "PS5TrophyManager", "PS5TrophyId", "PS4TrophyId", "PS4AchievementsWorker",
+                          "PS4AchievementManager", "XB1AchievementManager", "PS3GotAchivement",
+                          "ACHIEVEMENTS_ERR_NOT_AUTHORIZED", "ACHIEVEMENTS_ERR_INVALID_PARAMETER", "UserAchievementStored_t",
+                          "GSClientAchievementStatus_t", "m_bAchieved", "m_burnAchievementFilter", "Dev_UIAchievementWidget",
+                          "BPF_GetCurrentAchievementsToUnlock", "AchievementItemList_27_60B71A0F4832E9040221909BE2F01440",
+                          "ComuAchieve.ftd", "FLD_LMAP_SPOT_TROPHY_PROC", "IDS_RR2P_GOAL_TROPHY",
+                          "BP_LibraryAchievements_C", "BPE_UnlockAchievement_Debug", "bpp__AchievementID__pf__const",
+                          "bpp__bFoundAchievement__pf", "AchievementTable_DataFormatter", "TestAchievement1"}) {
+        if (analyzer::looksLikeAchievementId(x)) std::printf("  taken for an id: %s\n", x);
+        CHECK(!analyzer::looksLikeAchievementId(x));
+    }
+    for (const char* x : {"ACH_PLATH3_IT08_XboxOneG", "PS4_TROPHY_01", "achievement_0000003", "ach_new_beginning",
+                          "ACHIEVEMENT_BONDS_OF_BLACK_BLOOD", "Trophy_01", "ACH_BEAT_PSYCH", "ACH_TRIAL_AND_ERROR"}) {
+        if (!analyzer::looksLikeAchievementId(x)) std::printf("  not taken for an id: %s\n", x);
+        CHECK(analyzer::looksLikeAchievementId(x));
+    }
     CHECK(analyzer::isAchievementEnumName("TrophyId"));
     CHECK(analyzer::isAchievementEnumName("AchType"));
     CHECK(analyzer::isAchievementEnumName("EAchId"));
@@ -175,6 +193,7 @@ int main(int argc, char** argv) {
     failures += runEngineTests();
     failures += runHookTests();
     failures += runReflistTests();
+    failures += runIl2cppTests();
     std::printf(failures ? "%d FAILURE(S)\n" : "all checks passed\n", failures);
     return failures ? 1 : 0;
 }

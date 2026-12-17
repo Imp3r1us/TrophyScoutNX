@@ -1,8 +1,10 @@
 #pragma once
 
-// Unity il2cpp global-metadata.dat (versions 23-31), read on demand: types, methods, parameters, fields with
-// their constant values, images. Record layouts changed across versions (and v24 came in three without saying
-// which): the layout whose every record checks out is used.
+// Unity il2cpp global-metadata.dat (versions 23-31, and Unity 6's 35-107), read on demand: types, methods,
+// parameters, fields with their constant values, images. Record layouts changed across versions (and v24 came
+// in three without saying which): up to v31 the layout whose every record checks out is used. From v35 the
+// layout follows from the version, and from v38 indexes are 1, 2 or 4 bytes wide by the size of the table they
+// point into (the header gives each table's count).
 #include "types.h"
 
 #include <string>
@@ -80,6 +82,9 @@ private:
     u32 rd32(u64 at) const;
     s32 rds32(u64 at) const { return static_cast<s32>(rd32(at)); }
     u16 rd16(u64 at) const;
+    // An index of `width` bytes; all ones (0xFF, 0xFFFF, -1) is "none" (-1).
+    s32 rdIndex(u64 at, u32 width) const;
+    bool loadV35(std::string& why);
 
     std::vector<u8> m_;
     u32 version_ = 0;
@@ -91,6 +96,9 @@ private:
     u32 td_rec_ = 0, td_byval_ = 0, td_field_start_ = 0, td_field_count_ = 0, td_method_start_ = 0, td_method_count_ = 0;
     u32 fld_rec_ = 0, par_rec_ = 0, par_type_ = 0, img_rec_ = 0;
     u32 m_rec_ = 0, m_pstart_ = 0, m_token_ = 0, m_flags_ = 0, m_pcount_ = 0, m_index_ = 0;
+    u32 m_decl_ = 4, img_type_start_ = 8, img_type_count_ = 12, fdv_rec_ = 12, fdv_data_ = 8;
+    // index widths (4 bytes up to v35)
+    u32 w_type_ = 4, w_td_ = 4, w_field_ = 4, w_method_ = 4, w_param_ = 4, w_data_ = 4;
     bool methods_ok_ = false, old_methods_ = false;
 };
 

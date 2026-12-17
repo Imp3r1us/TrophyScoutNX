@@ -127,11 +127,17 @@ struct EventSpec {
     std::string id, function, note;
 };
 bool parseEvents(const std::string& text, std::vector<EventSpec>& out, std::string& why);
-Result makeEvents(const std::string& main_nso, const std::vector<EventSpec>& events);
+// An events line's function: a GameMaker script or event name, an Unreal UFUNCTION name (its exec thunk), a Unity
+// method "Class.Method" or "Namespace.Class.Method[/paramcount]" (with metadata), or an offset "main+0x1234" (any
+// game). Each hooked function sets its line's bit when it runs: achievements for games whose port dropped them.
+Result makeEvents(const std::string& main_nso, const std::vector<EventSpec>& events,
+                  const std::vector<u8>& metadata = std::vector<u8>());
 // Recording, to find the events: most functions that don't run every frame (user / other events, Destroy,
 // alarms, keys, collisions, scripts, Create) each count their runs in a u8; the console's check compares them
 // between two checks.
-Result makeRecord(const std::string& main_nso);
+// Outside GameMaker (an events file whose first line is "record"): Unity methods (with metadata) or Unreal
+// UFUNCTIONs whose names sound like events (complete, defeat, boss, collect...), as many as there are bytes free.
+Result makeRecord(const std::string& main_nso, const std::vector<u8>& metadata = std::vector<u8>());
 // GameMaker without an events file: the game's own achievement script hooked by name when there is one
 // (trigger_steam_achievement("ACH_CAT"): the string's FNV-1a looked up in the names' table), else recording.
 Result makeGameMaker(const std::string& main_nso, const std::vector<std::string>& string_ids);
@@ -166,7 +172,13 @@ std::vector<u32> stringCaveCode(u64 cave, u64 counter, u64 bits, u32 arg_registe
                                 u32 displaced, u64 back);
 u32 stringHash(const std::string& utf8);
 bool pcRelative(u32 instruction);
-bool movable(u32 instruction);                 // can start a hooked function (adrp is rewritten, ret replayed)
-u32 moved(u32 instruction, u64 from, u64 to);  // that instruction rewritten for its new address
+bool movable(u32 instruction);   // can start a hooked function (PC-relative ones are rebuilt; literal SIMD loads can't)
+// Unreal name hook: reads the FName in xN from the name pool (blocks = &Blocks[0]), lowercase, "_<number-1>" when
+// it has a number, hashes it (ueNameHash of the ids) and sets the matching bit. progress: only when s0 >= 100.
+std::vector<u32> ueNameCaveCode(u64 cave, u64 counter, u64 bits, u64 blocks, u32 n, bool progress,
+                                const std::vector<u32>& table, u32 displaced, u64 back);
+u32 ueNameHash(std::string id);
+// Appends to the cave `c` (at `cave`) the instruction found at `from`, rebuilt for its new place, and `b back`.
+void appendMoved(std::vector<u32>& c, u64 cave, u32 instruction, u64 from, u64 back);
 
 } // namespace hook

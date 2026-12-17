@@ -40,7 +40,9 @@ Key candidates are for your own saves: never put a real key in a TrophyNX commit
 After `main`, the game's own files (romfs) are searched, since most engines keep the game's names there. They
 are mounted with the update when the system allows it, else decrypted with prod.keys: the update's RomFS
 (a BKTR patch: relocation table and AES-CTR-EX subsections) applied over the base game's NCA, so the files
-match the update's main; the base game's alone if that fails (without the update's changes). Per engine:
+match the update's main; the base game's alone if that fails (without the update's changes). Compressed
+RomFS sections (a bucket tree of LZ4, zero and stored blocks over the data level, as some recent games and
+updates ship) are decompressed on the fly since 0.15.2; sparse sections are still not read. Per engine:
 
 - **Unity il2cpp**: `global-metadata.dat`, every C# name (`AchievementManager`, `ACH_...`) and string literal,
   and the enums named after achievements (`TrophyId`, `AchievementType`...): the game's complete list with each
@@ -162,6 +164,16 @@ Not hookable automatically (checked): native games (their unlock code is game-sp
 builds an id table at startup, 01001DC025BC4000's `Achievements` class is never called), OCTOPATH II (its
 achievements are labels, no id enum), It Takes Two (AngelScript), DAVE THE DIVER (an event counter enum).
 
+**Unreal games without an achievement enum (0.15.7)**: the engine's own Blueprint node
+`WriteAchievementProgress` is hooked when the game has it, and the achievement's name (an FName) is read
+from the engine's name pool inside the hook (found in main: every inlined name lookup points to it), then
+matched with the PC list's ids (lowercase; at 100% progress only). Poppy Playtime and Sifu get it; it needs
+the PC list (`tools/fetch_steam.py`).
+
+**Native games with script commands (0.15.8)**: when main registers its script functions by name
+(`TROPHY_REQUEST` in Persona 5 Royal), the game's unlock is the function such a command ends with; it is
+hooked by number (`ACHIEVEMENT_0`...). 
+
 **GameMaker games (YYC)** need a hand-made **events file**. Their scripts and object events are compiled
 into main, but main keeps GameMaker's table of their names (`gml_Object_obj_cat_Other_24`,
 `gml_Script_dialogue_mansion_fall`) with each one's code. Ports often drop the achievement calls themselves
@@ -172,6 +184,16 @@ card, one line per hook, and analyze the game again:
     # id | GML function | note
     ACH_COFFIN_HEAD | gml_Object_obj_coffinhead_Destroy_0 | Coffin Head destroyed
     probe_ACH_CAT | gml_Object_obj_cat_Other_24 | petting?
+
+**Any game (0.15.7):** an events file works for every engine, for games whose port dropped its
+achievements. A line's function can also be an **Unreal** function by name (its Blueprint thunk, e.g.
+`Achievement_CheckDeathlessBoss`), a **Unity** method `Class.Method` or `Namespace.Class.Method`
+(`/2` picks the overload with 2 parameters), or an **offset in main** `main+0x1A2B3C` for any binary game
+(from a disassembler or a symbol map):
+
+    ACH_BOSS | Achievement_CheckDeathlessBoss | Unreal
+    ACH_JADE | AchievementSetting.CheckAllJade | Unity
+    ACH_END  | main+0x272CC08 | any game
 
 Line `n` sets bit `n` each time its function runs. The ids are the PC list's (for the names). Lines whose id
 starts with `probe_` are only for finding the right event: they show up in the **-** check but not in
@@ -187,6 +209,14 @@ not save / load / reset) and hooks it by name: the cave follows `args[0]` (a str
 hashes it (FNV-1a over the bytes) and sets that name's bit, like the Unity by-name hooks. Without such a
 script, it makes the recording hook below. **Tested in-game** (Katana ZERO 1.0.5): Prism key, Don't hang up!
 and Feline Persuasion were recorded as they were earned, with the name the game passed.
+
+**C# ports (MonoGame, 0.15.11-0.15.12):** games like Slay the Spire and TowerFall keep their achievement
+ids as string objects. The hook follows them to the unlock function; when the PC list doesn't match, the ids
+are read from the game itself (TowerFall: its 18 ids, even though the port emptied the unlock function).
+
+**Recording outside GameMaker (0.15.10):** an events file whose first line is `record` also works for
+Unity and Unreal games. It records the game's methods / Blueprint functions whose names sound like events
+(boss, defeat, complete, collect, unlock...), as many as main has room for.
 
 **Recording (to find the events).** Guessing events from their names doesn't work well (Katana ZERO's cat
 "user events" run whenever a cat is on screen). A GameMaker game with no events file, or one whose first

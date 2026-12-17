@@ -179,7 +179,11 @@ const char* kIdClassSuffixes[] = {
     "name", "desc", "description", "icon", "progress", "status", "state", "base", "interface", "impl",
     "def", "definition", "entry", "record", "param", "params", "config", "settings", "achievements",
     "trophies", "achievement", "trophy", "id", "ids", "key", "keys", "notification", "view", "panel",
+    "widget", "worker", "provider", "helper", "wrapper", "proxy", "bridge", "formatter",
 };
+
+// Platform tags whose digits aren't an id's number: PS4TrophyManager, XB1AchievementManager, PS3GotAchivement.
+const char* kPlatformTags[] = {"xbox360", "x360", "ps3", "ps4", "ps5", "xb1", "psp", "3ds"};
 
 const char* kVerbPrefixes[] = {
     "get", "set", "unlock", "is", "has", "on", "check", "reset", "clear", "show", "update", "init", "load",
@@ -596,7 +600,8 @@ bool looksLikeAchievementId(const std::string& s) {
     if (!ext.empty()) {
         const char* file_ext[] = {"sav", "save", "dat", "bin", "json", "txt", "png", "xml", "ini", "es3", "cfg",
                                   "lua", "csv", "bytes", "asset", "prefab", "jpg", "dds", "bntx", "msbt", "h", "cpp",
-                                  "dll", "exe", "so", "nro", "nso", "cs", "core"};
+                                  "dll", "exe", "so", "nro", "nso", "cs", "core", "ftd", "bf", "bmd", "pak", "cpk",
+                                  "uasset", "umap", "tbl", "bfres", "sarc", "arc"};
         for (const char* e : file_ext) {
             if (ext == e) return false;
         }
@@ -606,10 +611,37 @@ bool looksLikeAchievementId(const std::string& s) {
         const size_t n = std::strlen(v);
         if (l.size() > n && l.compare(0, n, v) == 0 && (isUpper(s[n]) || s[n] == '_')) return false;
     }
+    // Code around achievements, not ids: member fields (m_bAchieved), C types (UserAchievementStored_t), error
+    // codes (ACHIEVEMENTS_ERR_NOT_AUTHORIZED), Blueprint functions (BPF_GetCurrent...), procedures
+    // (FLD_LMAP_SPOT_TROPHY_PROC), string table ids (IDS_RR2P_GOAL_TROPHY).
+    // Unreal Blueprint names too: BP_LibraryAchievements_C, BPE_UnlockAchievement_Debug, bpp__AchievementID__pf.
+    if (startsWith(l, "bp_") || startsWith(l, "bpe_") || startsWith(l, "bpp_") || startsWith(l, "bpv_") ||
+        startsWith(l, "test") || endsWith(l, "_c") || endsWith(l, "_debug") || endsWith(l, "__pf") ||
+        contains(l, "__pf_")) {
+        return false;
+    }
+    if (startsWith(l, "m_") || startsWith(l, "bpf_") || startsWith(l, "ids_") || endsWith(l, "_t") ||
+        endsWith(l, "_proc") || contains(l, "_err_") || endsWith(l, "_err")) {
+        return false;
+    }
+    // Unreal user-struct members: Name_27_60B71A0F4832E9040221909BE2F01440 (a 32-digit hex GUID).
+    {
+        size_t run = 0;
+        for (char c : s) {
+            const bool hex = isDigit(c) || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+            run = hex ? run + 1 : 0;
+            if (run >= 32) return false;
+        }
+    }
 
+    // Digits inside platform tags don't count as the id's number.
+    std::string no_tags = l;
+    for (const char* t : kPlatformTags) {
+        for (size_t at; (at = no_tags.find(t)) != std::string::npos;) no_tags.replace(at, std::strlen(t), "_");
+    }
     bool has_digit = false, has_upper = false, has_sep = false;
+    for (char c : no_tags) has_digit |= isDigit(c);
     for (char c : s) {
-        has_digit |= isDigit(c);
         has_upper |= isUpper(c);
         has_sep |= c == '_' || c == '.' || c == '-';
     }

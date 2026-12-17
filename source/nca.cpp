@@ -1,6 +1,8 @@
 #include "nca.h"
 #include "crypto.h"
+#include "nso.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -150,6 +152,137 @@ bool prepare(const Source& src, const KeySet& ks, const TicketLookup& ticket, u8
     return true;
 }
 
+bool readBucketTree(const std::function<bool(u64, u8*, size_t)>& read, u64 table_off, u64 table_size, const u8* header,
+                    size_t entry_size, std::vector<u8>& entries, u64& end_offset, std::string& why);
+
+// [12.0.0+] NCA compression (fs header 0x178: table offset, table size, bucket tree header). It sits above the
+// IVFC data level: the table and the blocks' physical offsets are in that level, and the RomFS is its
+// decompressed view. Entries (0x18): virtual offset, physical offset, type (0 stored, 1 zeros, 3 LZ4), level,
+// reserved, physical size.
+CompressedStats g_stats;
+
+double secondsSince(std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
+}
+
+struct Compressed {
+    Source under;
+    std::vector<u8> entries;
+    u64 end = 0;
+    std::vector<u8> in, block;
+    u64 block_virt = ~static_cast<u64>(0);
+
+    size_t count() const { return entries.size() / 0x18; }
+
+    bool read(u64 off, u8* out, size_t n) {
+        if (off + n > end) return false;
+        while (n) {
+            size_t lo = 0, hi = count();
+            while (hi - lo > 1) {
+                const size_t mid = (lo + hi) / 2;
+                if (rd64(&entries[mid * 0x18]) <= off) lo = mid; else hi = mid;
+            }
+            if (count() == 0 || rd64(&entries[lo * 0x18]) > off) return false;
+            const u8* e = &entries[lo * 0x18];
+            const u64 virt = rd64(e), phys = rd64(e + 8);
+            const u8 type = e[0x10];
+            const u32 psize = rd32(e + 0x14);
+            const u64 next = lo + 1 < count() ? rd64(&entries[(lo + 1) * 0x18]) : end;
+            if (off >= next) return false;
+            const size_t part = static_cast<size_t>(next - off < n ? next - off : n);
+            if (type == 0) {
+                const auto t0 = std::chrono::steady_clock::now();
+                if (!under.read(phys + (off - virt), out, part)) return false;
+                g_stats.read_seconds += secondsSince(t0);
+                g_stats.read_bytes += part;
+            } else if (type == 1) {
+                std::memset(out, 0, part);
+            } else if (type == 3) {
+                if (block_virt != virt) {
+                    const u64 vsize = next - virt;
+                    if (vsize > kMaxBlock || psize > kMaxBlock) return false;
+                    in.resize(psize);
+                    block.resize(static_cast<size_t>(vsize));
+                    std::string err;
+                    block_virt = ~static_cast<u64>(0);
+                    const auto t0 = std::chrono::steady_clock::now();
+                    if (!under.read(phys, in.data(), psize)) return false;
+                    const auto t1 = std::chrono::steady_clock::now();
+                    if (!nso::decompressLz4Block(in.data(), psize, block.data(), block.size(), err)) return false;
+                    g_stats.read_seconds += std::chrono::duration<double>(t1 - t0).count();
+                    g_stats.lz4_seconds += secondsSince(t1);
+                    g_stats.blocks += 1;
+                    g_stats.read_bytes += psize;
+                    g_stats.out_bytes += block.size();
+                    block_virt = virt;
+                }
+                std::memcpy(out, block.data() + (off - virt), part);
+                g_stats.calls += 1;
+            } else {
+                return false;
+            }
+            out += part;
+            off += part;
+            n -= part;
+        }
+        return true;
+    }
+
+    static constexpr u64 kMaxBlock = 16 * 1024 * 1024;
+};
+
+// Puts the section's compression layer, if it has one, over `view` (its IVFC data level).
+bool applyCompression(const u8* fsh, Source& view, std::string& why, const std::function<void(const std::string&)>& note) {
+    const u64 table_off = rd64(fsh + 0x178), table_size = rd64(fsh + 0x178 + 8);
+    if (table_size == 0) return true;
+    if (table_off + table_size > view.size) {
+        why = "the compression table is out of the RomFS level";
+        note("  nca: " + why);
+        return false;
+    }
+    auto st = std::make_shared<Compressed>();
+    st->under = view;
+    auto rd = [&](u64 off, u8* b, size_t n) { return view.read(off, b, n); };
+    if (!readBucketTree(rd, table_off, table_size, fsh + 0x178 + 0x10, 0x18, st->entries, st->end, why)) {
+        why = "compression table: " + why;
+        note("  nca: " + why);
+        return false;
+    }
+    u64 counts[5] = {};
+    for (size_t k = 0; k < st->count(); ++k) {
+        const u8* e = &st->entries[k * 0x18];
+        const u64 next = k + 1 < st->count() ? rd64(e + 0x18) : st->end;
+        if (k > 0 && rd64(e) <= rd64(e - 0x18)) {
+            why = "compression table out of order";
+            note("  nca: " + why);
+            return false;
+        }
+        const u8 type = e[0x10];
+        if (type == 0 || type == 1 || type == 3) {
+            ++counts[type];
+        } else {
+            why = str("compressed RomFS block of an unknown type %llu (not supported)", type);
+            note("  nca: " + why);
+            return false;
+        }
+        if (type == 3 && (next - rd64(e) > Compressed::kMaxBlock || rd32(e + 0x14) > Compressed::kMaxBlock)) {
+            why = "compressed RomFS block too large";
+            note("  nca: " + why);
+            return false;
+        }
+        if (type != 1 && rd64(e + 8) + (type == 0 ? next - rd64(e) : rd32(e + 0x14)) > view.size) {
+            why = "compressed RomFS block out of the RomFS level";
+            note("  nca: " + why);
+            return false;
+        }
+    }
+    note(str("  nca: compressed RomFS: %llu LZ4 blocks, %llu stored, %llu zero", counts[3], counts[0], counts[1]) +
+         str(", 0x%llX bytes decompressed", st->end));
+    view.size = st->end;
+    view.read = [st](u64 off, void* b, size_t n) { return st->read(off, static_cast<u8*>(b), n); };
+    return true;
+}
+
 } // namespace
 
 bool extractExefsFile(const Source& src,
@@ -255,6 +388,9 @@ bool extractExefsFile(const Source& src,
     return false;
 }
 
+CompressedStats compressedStats() { return g_stats; }
+void resetCompressedStats() { g_stats = CompressedStats(); }
+
 bool openRomfs(const Source& src, const KeySet& ks, const TicketLookup& ticket, Source& out, std::string& why,
                const Log& log) {
     auto note = [&](const std::string& s) {
@@ -288,15 +424,10 @@ bool openRomfs(const Source& src, const KeySet& ks, const TicketLookup& ticket, 
             why = "RomFS without an IVFC header";
             continue;
         }
-        // [15.0.0+] sparse (0x148) and compressed (0x178) sections: their storage isn't the plain CTR data.
+        // [15.0.0+] sparse sections (0x148): their storage isn't the plain CTR data. Compression (0x178) is undone above.
         if (rd64(fsh + 0x148 + 8) != 0) {
             why = "the RomFS section is sparse (not supported)";
             note("  nca: RomFS section is sparse, skipped");
-            continue;
-        }
-        if (rd64(fsh + 0x178 + 8) != 0) {
-            why = "the RomFS section is compressed (not supported)";
-            note("  nca: RomFS section is compressed, skipped");
             continue;
         }
         for (int j = 0; j < 8; ++j) sec.ctr_high[j] = fsh[0x140 + 7 - j];
@@ -325,6 +456,7 @@ bool openRomfs(const Source& src, const KeySet& ks, const TicketLookup& ticket, 
             return st->rd->read(st->base + off, static_cast<u8*>(buf), n);
         };
         note(str("  nca: RomFS in section %llu, 0x%llX bytes", i, level_size));
+        if (!applyCompression(fsh, out, why, note)) continue;
         why.clear();
         return true;
     }
@@ -368,8 +500,9 @@ bool findRomfsSection(const Source& src, const KeySet& ks, const TicketLookup& t
             why = "RomFS without an IVFC header";
             continue;
         }
-        if (rd64(fsh + 0x148 + 8) != 0 || rd64(fsh + 0x178 + 8) != 0) {
-            why = "the RomFS section is sparse or compressed (not supported)";
+        if (rd64(fsh + 0x148 + 8) != 0) {
+            why = "the RomFS section is sparse (not supported)";
+            note("  nca: RomFS section is sparse, skipped");
             continue;
         }
         for (int j = 0; j < 8; ++j) sec.ctr_high[j] = fsh[0x140 + 7 - j];
@@ -588,6 +721,12 @@ bool openPatchedRomfs(const Source& base, const Source& update, const KeySet& ks
     out.read = [st, level_off](u64 off, void* b, size_t n) {
         return st->readVirtual(level_off + off, static_cast<u8*>(b), n);
     };
+    // The update's own compression applies over the patched data level. The base game's doesn't matter here:
+    // the relocations point into its raw (still compressed) section.
+    if (!applyCompression(fsh, out, why, note)) {
+        why = "update: " + why;
+        return false;
+    }
     why.clear();
     return true;
 }

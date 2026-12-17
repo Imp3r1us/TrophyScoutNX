@@ -32,8 +32,17 @@ bool extractExefsFile(const Source& src,
                       const std::function<void(u64 done, u64 total)>& progress = nullptr,
                       const Log& log = nullptr);
 
-// Decrypted view of the NCA's RomFS data (IVFC level 6), to give to romfs::open. Base game NCAs only: an
-// update's RomFS is a BKTR patch over the base game's.
+// Decrypted view of the NCA's RomFS data (IVFC level 6, decompressed if the section is compressed), to give
+// to romfs::open. Base game NCAs only: an update's RomFS is a BKTR patch over the base game's.
+// Time spent in compressed RomFS sections since the last reset: reading the stored blocks (SD card, decryption,
+// BKTR) and decompressing them. Logged after a game's files are searched, to see which is slow.
+struct CompressedStats {
+    u64 blocks = 0, calls = 0, read_bytes = 0, out_bytes = 0;
+    double read_seconds = 0, lz4_seconds = 0;
+};
+CompressedStats compressedStats();
+void resetCompressedStats();
+
 bool openRomfs(const Source& src, const KeySet& ks, const TicketLookup& ticket, Source& out, std::string& why,
                const Log& log = nullptr);
 

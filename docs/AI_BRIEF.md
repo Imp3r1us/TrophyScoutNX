@@ -28,7 +28,14 @@ on a PC only.
    achievements), Unity Mono assemblies, GameMaker `data.win` strings, Godot `.pck`, Unity assets, and files
    named after achievements/saves. Mounting the RomFS *with its update* always fails (`2002-3001`), so since
    0.15 it decrypts the update's **BKTR patch** (relocation bucket tree + AES-CTR-EX subsections) over the
-   base game's NCA itself; the base game alone is the fallback. Tested on synthetic NCAs only so far.
+   base game's NCA itself; the base game alone is the fallback. Since 0.15.2 a **compressed** RomFS section
+   (fs header 0x178: bucket tree of LZ4 / zero / stored blocks, *above* the IVFC data level, as in
+   Atmosphère's `CreateStorageByRawStorage`) is decompressed; under BKTR only the update's compression
+   applies (the relocations point at the base's raw data). Sparse sections are still refused. First seen on
+   Graveyard Keeper 2 (0100005027A18000). Tested on synthetic NCAs only so far.
+   Game names: [21.0.0+] a NACP can keep its titles Deflate-compressed (TitlesDataFormat 0x3215 = 1, u16
+   DataSize then the data, 18+ languages). `source/nacp_title.cpp` inflates them (zlib, else raw Deflate);
+   before 0.15.3 those games showed only their title id. A failure logs each call's result and the format.
 5. **Import a PC/PS4 list** if present: `sdmc:/switch/TrophyScout/lists/<TID>.txt` (`id | name | desc | hidden`),
    made on a PC by `tools/fetch_steam.py <appid|name> --tid <TID>` from Steam's community page. Used to name
    things and as the id set for by-name hooks.
@@ -55,7 +62,8 @@ read it:
 - **Where the cave goes:** in the free space after `.text`. If there's none, it goes into dead code (GameMaker:
   unused "old" scripts, whose entry becomes `ret`).
 - **The moved instruction:** an `adrp` is rewritten for its new address, and a bare `ret` is replayed. Other
-  PC-relative first instructions are refused.
+  PC-relative first instructions are rebuilt in the cave (0.15.6): adrp, adr, ldr literal (w/x/ldrsw), b, bl, and
+  cbz/cbnz/tbz/tbnz/b.cond as "if taken skip the way back, b target"; only literal SIMD loads are still refused.
 - **Memory:** the slack after `.bss`, up to the page end. It's only 0–4095 bytes, which is a real limit. It
   holds a `u32` call counter, a last-name hash when hooking by name, then one bit per achievement (packed).
   When tight: counter on a 4-byte boundary, then no hash, then fewer ids.
@@ -74,8 +82,15 @@ read it:
 
 | Engine | How the target is found | Status |
 |---|---|---|
-| **Unity il2cpp** | From `global-metadata.dat`: an enum named after achievements, and methods taking it whose name unlocks (`Unlock/Award/Trigger/Grant/Earn...`, not getters, UI, other platforms' code). Else methods taking `System.String` named like achievements. The method's address comes from il2cpp's method-pointer table in main: one global table indexed by `methodIndex` (metadata v23–24.1), or per-image `CodeGenModule` tables indexed by token row (v24.2+). | Logic OK. **Every hook built before 0.14 was wrong** (see section 4). |
+| **Unity il2cpp** | From `global-metadata.dat`: an enum named after achievements, and methods taking it whose name unlocks (`Unlock/Award/Trigger/Grant/Earn...`, not getters, UI, other platforms' code). Else methods taking `System.String` named like achievements. Else (0.15.6) methods taking `System.Int32` with an id-like parameter (`trophyId`, `index`...) named like an unlock: numbered achievements 0..N (N = the PC list's count, else 64) — Overcooked! 2, THEATRHYTHM. The method's address comes from il2cpp's method-pointer table in main: one global table indexed by `methodIndex` (metadata v23–24.1), or per-image `CodeGenModule` tables indexed by token row (v24.2+). | Logic OK. **Every hook built before 0.14 was wrong** (see section 4). |
 | **Unreal** | Reflection data in main: a `UENUM` named after achievements and `UFUNCTION` thunks whose callee takes it. | Dragon Quest I&II HD-2D: built, not tested in-game. |
+| **Unreal names (0.15.7)** | No achievement enum: the engine's `UAchievementWriteCallbackProxy::WriteAchievementProgress(ctx, pc, FName x2, float s0, int w3)` (the last `bl` of its exec thunk). The cave reads the FName from the name pool (UE 4.23+/5: entry = Blocks[idx>>16] + (idx&0xFFFF)*2, u16 header len = h>>6, bit 0 wide; `&Blocks[0]` voted from every inlined `lsr #13; and; add base; ldr [#K]`), lowercases it, appends `_<number-1>`, FNV-1a, looks it up in the PC ids' table (`ueNameHash`); skips progress < 100. Exec thunks are told from UHT's Z_Construct stubs by reading x1 (`readsX1`). | Built on PC for Poppy Playtime (pool 18/18 lookups agree) and Sifu (656/660); not yet run on console. |
+| **Native string objects (0.15.11)** | MonoGame "BRUTE" C# ports (Slay the Spire, TowerFall): each id literal goes through a string helper once at startup and the object is kept in a global; makeNative step 2b follows loads of those globals to the next call and votes (kind 'o', hooked with the System.String cave: length at +16, UTF-16 at +20). Functions whose id calls all sit within 8 KB (a list built in one place) are left out. Slay the Spire → main+0xC8EC40 (x0). | PC only; needs the PC list ids. |
+| **All-games table (0.15.13)** | `tests/corpus.sh <corpus>` runs every game of a local corpus (own dumps, never in git: `<TID>/main_copy.nso`, `game.txt` name + engine, optional `global-metadata.dat`, `list.txt` from tools/fetch_steam.py) through the app's path for its engine and through makeNative, with and without its list, and compares with `tests/corpus_baseline.txt` (addresses only). A game that hooked and no longer does, or hooks elsewhere, fails; tests/run.sh runs it when /corpus is mounted. Every hook rule change is judged on the whole table, not on one game. Generic filters added with it: a candidate whose callers mostly test its result right away is a check (IsUnlocked), not an unlock; a function passed over a third non-list strings has keys of its own; C# runtime method names (`managedMethodNames`) name hooks and drop query names. | 15 games: 9 hook (with lists), see the baseline. |
+| **Ids from main (0.15.12)** | makeNative step 4, when nothing else hooks: UTF-16 id-shaped literals (A-Z, 0-9, _) made into objects at startup and kept in globals, loaded into x0..x3 before a call. Callees named like an unlock in the BRUTE runtime's method table ({L"UnlockAchievement", invoke stub}; the stub's first bl is the method) win; else the callee with the most literals spread over 8 KB+. The literals become the list. TowerFall → main+0xB9AC90 (its port emptied UnlockAchievement to `ret`; 18 calls remain), no PC list needed. | PC only. |
+| **Recording, Unity / Unreal (0.15.10)** | An events file whose first line is `record`: Unity methods (game assemblies, not engine/libraries) or Unreal exec thunks whose names sound like events (`eventScore`: complete, defeat, boss, collect, unlock…; not update/get/ui…), best first, one u8 run counter each. Limited by the bytes after .bss and by the code room after .text (Nine Sols: 8; Sifu 92, Poppy 147). | PC only. |
+| **Native script commands (0.15.8)** | `makeNative` step 3: `{name, handler}` pairs in .data whose name is about achievements/trophies (not get/is/check/reset…); the handler's last `bl` before `ret`, id register from `mov wN, w0` just before; hooked by number. Also 0.15.8: GOT/PLT relocations (ABS64, GLOB_DAT, JUMP_SLOT to main's own symbols) count as pointers, so exported functions called through the PLT aren't "uncalled". | Persona 5 Royal: `TROPHY_REQUEST` → 0x88EC40 (w1) on PC. Toy Story 3: `Achievements::AwardAchievement` really has no caller (port removed it): events file needed. |
+| **Events, any engine (0.15.7)** | An events line's function: GameMaker name, Unreal UFUNCTION (exec thunk), Unity `Class.Method[/N]` (with metadata), or `main+0x...`. For ports that dropped achievements. | Checked on PC: Sifu (Unreal names + offset), Nine Sols (Unity). |
 | **GameMaker (YYC)** | The `gml_` function table in main. Best: the game's own achievement script by name (`gml_Script_trigger_steam_achievement("ACH_CAT")`; args[0] is an RValue → RefString → `char*`). Else an "events file" of hand-chosen events, or a "recording" hook that counts runs of ~thousands of events and diffs between two checks. | **Tested in-game: Katana ZERO 1.0.5**, 3 of 3 achievements recorded by name. |
 | **Any engine (C++)** | (1) Exported symbols (`dynsym`; Itanium mangling parsed for the first parameter: integer, enum, `const char*`, `const char16_t*`) whose name says achievement + unlock verb. The register is the one callers fill before the call. (2) Else the PC list's ids found as strings in main, and the single function they're passed to (adrp+add or a `.data` pointer, then a `bl`). Functions with no callers, setters, UI classes and string helpers (called with much else) are refused. | Tested only on a small libnx test program (`tests/native_test.sh`). No real game hooked by it yet. |
 
@@ -163,7 +178,7 @@ For those games the only way left is save-based rules, or rules on game state fo
 | File | What |
 |---|---|
 | `source/hook.cpp` | All hook finders, caves, IPS writing, TrophyNX list. |
-| `source/il2cpp.cpp` | Metadata parser, v23–v31 layouts. |
+| `source/il2cpp.cpp` | Metadata parser: v23–v31 layouts, and Unity 6 v35–v107 (header {offset, size, count} from v38, 1/2/4-byte indexes sized by the target table's count; layout per Cpp2IL). v39 checked on Graveyard Keeper 2: hook built on PC (3 methods, 38 ids). v108 refused (code tables moved into the metadata). |
 | `source/livecheck.cpp` | The − check: dmnt, counters, recording diff, metadata dump. |
 | `source/exefs_switch.cpp` | Reading main and the RomFS on console. |
 | `source/nca.cpp`, `source/keys.cpp` | Decryption, including the update's BKTR patch RomFS. |

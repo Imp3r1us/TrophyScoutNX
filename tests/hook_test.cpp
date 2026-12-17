@@ -157,14 +157,50 @@ int runHookTests() {
         HCHECK(!hook::demangleFirst("_ZN3FooC2Ev", n));   // constructors: not handled
         HCHECK(!hook::demangleFirst("main", n));
     }
-    // A moved adrp keeps its page (fake game: adrp x2 at 0x280 -> page 0x5C000, moved to 0x37608).
+    // Moved first instructions (fake game: adrp x2 at 0x280 -> page 0x5C000, moved to a cave at 0x37608). The
+    // sequences were checked with aarch64-none-elf-objdump at their addresses.
     {
-        const u32 w = hook::moved(0x900002E2u, 0x280, 0x37608);
-        HCHECK((w & 0x9F00001Fu) == 0x90000002u);
-        const u32 imm = ((w >> 29) & 3) | (((w >> 5) & 0x7FFFF) << 2);
+        auto moved = [](u32 i, u64 from, u64 cave) {
+            std::vector<u32> c;
+            hook::appendMoved(c, cave, i, from, from + 4);
+            return c;
+        };
+        auto bTarget = [](u32 w, u64 at) { return at + static_cast<u64>(static_cast<s64>(static_cast<s32>(w << 6) >> 6) * 4); };
+        std::vector<u32> c = moved(0x900002E2u, 0x280, 0x37608);
+        HCHECK(c.size() == 2 && (c[0] & 0x9F00001Fu) == 0x90000002u);
+        const u32 imm = ((c[0] >> 29) & 3) | (((c[0] >> 5) & 0x7FFFF) << 2);
         HCHECK(0x37000 + static_cast<u64>(imm) * 4096 == 0x5C000);
-        HCHECK(hook::moved(0xD10103FFu, 0x280, 0x37608) == 0xD10103FFu);   // not PC-relative: unchanged
-        HCHECK(hook::movable(0x900002E2u) && hook::movable(0xD65F03C0u) && !hook::movable(0x94000010u));
+        HCHECK(bTarget(c[1], 0x3760C) == 0x284);
+        c = moved(0xD10103FFu, 0x280, 0x37608);                      // not PC-relative: unchanged
+        HCHECK(c.size() == 2 && c[0] == 0xD10103FFu);
+        c = moved(0xB40000C2u, 0x1000, 0x9000);                      // cbz x2, 0x1018 (THEATRHYTHM's TrophyAdapter.Unlock)
+        HCHECK(c.size() == 3 && c[0] == 0xB4000042u && bTarget(c[1], 0x9004) == 0x1004 && bTarget(c[2], 0x9008) == 0x1018);
+        c = moved(0x36280061u, 0x1000, 0x9000);                      // tbz w1, #5, 0x100C
+        HCHECK(c.size() == 3 && c[0] == 0x36280041u && bTarget(c[2], 0x9008) == 0x100C);
+        c = moved(0x94000010u, 0x1000, 0x9000);                      // bl 0x1040, then back
+        HCHECK(c.size() == 2 && (c[0] >> 26) == 0x25 && bTarget(c[0], 0x9000) == 0x1040 && bTarget(c[1], 0x9004) == 0x1004);
+        c = moved(0x14000010u, 0x1000, 0x9000);                      // b 0x1040: a tail call, nothing after
+        HCHECK(c.size() == 1 && bTarget(c[0], 0x9000) == 0x1040);
+        c = moved(0x58000081u, 0x1000, 0x9000);                      // ldr x1, 0x1010
+        HCHECK(c.size() == 4 && c[0] == 0x90FFFFC1u && c[1] == 0x91004021u && c[2] == 0xF9400021u);
+        c = moved(0x10000081u, 0x2000, 0x9000);                      // adr x1, 0x2010
+        HCHECK(c.size() == 3 && (c[0] & 0x9F00001Fu) == 0x90000001u && c[1] == 0x91004021u);
+        HCHECK(hook::movable(0x900002E2u) && hook::movable(0xD65F03C0u) && hook::movable(0x94000010u) &&
+               hook::movable(0xB40000C2u) && hook::movable(0x58000081u) && !hook::movable(0x5C000080u));   // ldr d0 (literal)
+    }
+    // Unreal name cave (Poppy Playtime: WriteAchievementProgress at 0x9472CC, pool blocks at 0x675FD78; checked
+    // with objdump): the name pool lookup, the progress check, the table after the code.
+    {
+        const std::vector<u32> table = {hook::ueNameHash("ACH_Escape"), hook::ueNameHash("Achievement_2")};
+        HCHECK(table[0] == hook::stringHash("ach_escape"));
+        const std::vector<u32> c =
+            hook::ueNameCaveCode(0x409A230, 0x7BA56B0, 0x7BA56B8, 0x675FD78, 2, true, table, 0xFC1B0FE8u, 0x9472D0);
+        const std::vector<u32> head = {0xF001D849, 0x911AC129, 0xB940012A, 0x1100054A, 0xB900012A, 0x52A8590E, 0x1E2701D0,
+                                       0x1E302000, 0x5400086B, 0xB001362B, 0x9135E16B, 0x53107C4A, 0x1200314A, 0xF86A796B, 0xB40007AB,
+                                       0x12003C4A, 0x8B0A056B, 0x7840256A};
+        for (size_t i = 0; i < head.size(); ++i) HCHECK(c[i] == head[i]);
+        HCHECK(c.size() == 80 && c[c.size() - 5] == 0xFC1B0FE8u && c[c.size() - 4] == 0x1722B3DCu && c[c.size() - 3] == 0xD503201Fu);
+        HCHECK(c[c.size() - 2] == table[0] && c.back() == table[1]);
     }
     // GameMaker by-name cave (Katana ZERO 1.0.5, trigger_steam_achievement, checked with objdump).
     {
