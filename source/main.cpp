@@ -4,6 +4,7 @@
 #include "exefs.h"
 #include "game_selector.h"
 #include "hook.h"
+#include "livecheck.h"
 #include "reflist.h"
 #include "nso.h"
 #include "scanner.h"
@@ -119,6 +120,22 @@ int main(int argc, char* argv[]) {
         }
 
         if (state == ScreenState::GameList) {
+            if (kDown & HidNpadButton_Minus) {
+                // The running game's hook: patch applied, calls, recorded achievements (dmnt:cht).
+                std::string title;
+                ui::ResultTab tab = livecheck::run(title);
+                for (const auto& l : tab.lines) applog::write("check: %s", l.c_str());
+                active_target = GameTarget();
+                active_target.id = title;
+                active_target.display_name = "Running game " + title;
+                result_tabs.assign(1, tab);
+                hook_tab = 0;
+                result_tab = 0;
+                line_scroll = 0;
+                state = ScreenState::ScanResults;
+                dirty = true;
+                continue;
+            }
             if (kDown & HidNpadButton_Y) {
                 targets = selector::discoverGameTargets(status_banner);
                 selected_idx = 0;

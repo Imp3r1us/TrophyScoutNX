@@ -45,6 +45,31 @@ int runHookTests() {
         HCHECK(sc[i] == want_s[i]);
     }
 
+    // hook.txt round trip (the console's running-game check reads it).
+    {
+        hook::Result r;
+        r.build_id_full = "5D8B61D234DCE809AABB";
+        r.counter = 0x2B0A000;
+        r.bits = 0x2B0A004;
+        hook::Target t;
+        t.method = "Geometric.Platform.PlatformManager.TriggerAchievementUnlock(achievementType)";
+        t.address = 0x1A37EF0;
+        t.cave = 0x2AE9170;
+        r.hooks.push_back(t);
+        r.achievements.push_back(hook::Achievement{"Moon_Cloak4", 3, "Moon Cloak 4", "", false});
+        r.achievements.push_back(hook::Achievement{"Game_Completed", 17, "", "", false});
+        hook::Info info;
+        std::string why;
+        HCHECK(hook::parseInfo(hook::infoText(r), info, why));
+        HCHECK(info.build == r.build_id_full && info.counter == r.counter && info.bits == r.bits && !info.by_name);
+        HCHECK(info.hooks.size() == 1 && info.hooks[0].first == 0x1A37EF0 &&
+               info.hooks[0].second == (0x14000000u | ((0x2AE9170u - 0x1A37EF0u) / 4)));
+        HCHECK(info.methods.size() == 1 && info.methods[0] == t.method);
+        HCHECK(info.achievements.size() == 2 && info.achievements[0].value == 3 && info.achievements[0].name == "Moon_Cloak4" &&
+               info.achievements[0].display == "Moon Cloak 4" && info.achievements[1].display.empty());
+        HCHECK(!hook::parseInfo("# nothing\n", info, why));
+    }
+
     HCHECK(!hook::pcRelative(0xA9BD7BFD));   // stp x29, x30, [sp, #-48]!
     HCHECK(!hook::pcRelative(0xD10083FF));   // sub sp, sp, #0x20
     HCHECK(hook::pcRelative(0x90000009));    // adrp x9, .

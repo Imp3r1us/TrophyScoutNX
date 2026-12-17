@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <sys/stat.h>
@@ -1129,10 +1130,70 @@ bool writeFiles(const Result& r, const std::string& dir, const std::string& titl
     readme += "Check: the u32 at " + hexOf(r.counter) + " in main (EdiZon / Breeze) counts the hooked calls.\n\n";
     readme += "How it was found:\n";
     for (const auto& l : r.log) readme += "  " + l + "\n";
-    if (!writeFile(patch_dir + "/" + r.build_id_full + ".ips", r.ips.data(), r.ips.size()) ||
+    const std::string info = infoText(r);
+    // hook.txt only in the package (install() writes to the SD card's root without the README).
+    if ((with_readme && !writeFile(dir + "/hook.txt", info.data(), info.size())) ||
+        !writeFile(patch_dir + "/" + r.build_id_full + ".ips", r.ips.data(), r.ips.size()) ||
         !writeFile(list_dir + "/" + title_id + ".json", list.data(), list.size()) ||
         (with_readme && !writeFile(dir + "/README.txt", readme.data(), readme.size()))) {
         why = "can't write the hook files in " + dir;
+        return false;
+    }
+    return true;
+}
+
+std::string infoText(const Result& r) {
+    std::string o = "# TrophyScout hook (read by \"check the running game\": - on the game list)\n";
+    o += "build " + r.build_id_full + "\n";
+    o += "counter " + hexOf(r.counter) + "\n";
+    o += "bits " + hexOf(r.bits) + "\n";
+    o += std::string("by_name ") + (r.by_name ? "1" : "0") + "\n";
+    for (const auto& h : r.hooks) {
+        const u32 branch = 0x14000000u | (static_cast<u32>((static_cast<s64>(h.cave) - static_cast<s64>(h.address)) / 4) & 0x3FFFFFFu);
+        o += "hook " + hexOf(h.address) + " " + hexOf(branch) + " " + h.method + "\n";
+    }
+    for (const auto& a : r.achievements) {
+        o += "ach " + std::to_string(a.value) + " " + a.name + "\t" + a.display + "\n";
+    }
+    return o;
+}
+
+bool parseInfo(const std::string& text, Info& out, std::string& why) {
+    out = Info();
+    size_t at = 0;
+    while (at < text.size()) {
+        size_t nl = text.find('\n', at);
+        if (nl == std::string::npos) nl = text.size();
+        std::string line = text.substr(at, nl - at);
+        at = nl + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        const size_t sp = line.find(' ');
+        const std::string key = line.substr(0, sp), rest = sp == std::string::npos ? std::string() : line.substr(sp + 1);
+        if (key == "build") out.build = rest;
+        else if (key == "counter") out.counter = std::strtoull(rest.c_str(), nullptr, 0);
+        else if (key == "bits") out.bits = std::strtoull(rest.c_str(), nullptr, 0);
+        else if (key == "by_name") out.by_name = rest == "1";
+        else if (key == "hook") {
+            char* end = nullptr;
+            const u64 addr = std::strtoull(rest.c_str(), &end, 0);
+            const u32 branch = static_cast<u32>(std::strtoul(end, &end, 0));
+            out.hooks.emplace_back(addr, branch);
+            out.methods.push_back(*end == ' ' ? std::string(end + 1) : std::string(end));
+        } else if (key == "ach") {
+            const size_t sp2 = rest.find(' ');
+            if (sp2 == std::string::npos) continue;
+            Achievement a;
+            a.value = std::strtoll(rest.substr(0, sp2).c_str(), nullptr, 10);
+            const std::string names = rest.substr(sp2 + 1);
+            const size_t tab = names.find('\t');
+            a.name = names.substr(0, tab);
+            if (tab != std::string::npos) a.display = names.substr(tab + 1);
+            out.achievements.push_back(a);
+        }
+    }
+    if (out.build.empty() || !out.counter || !out.bits || out.hooks.empty()) {
+        why = "hook.txt is incomplete";
         return false;
     }
     return true;

@@ -142,6 +142,12 @@ Not hookable automatically (checked): native games (their unlock code is game-sp
 builds an id table at startup, 01001DC025BC4000's `Achievements` class is never called), OCTOPATH II (its
 achievements are labels, no id enum), It Takes Two (AngelScript), DAVE THE DIVER (an event counter enum).
 
+**Checking that it works, on the console.** Start the game, press HOME, open TrophyScout from the album
+and press **-** on the game list. Through Atmosphère's cheat service (`dmnt:cht`) it reads the running
+game's memory and shows whether the patch is applied (each hooked method's first instruction), how many
+times the hooked methods ran, the last name passed (by-name hooks) and which achievements were recorded.
+It needs the `hook.txt` the analysis writes in `switch/TrophyScout/hooks/<id>/` (0.9.2 and later).
+
 **When not to install one:** installing replaces TrophyNX's list for the game. If TrophyNX already reads the
 game's save (its own list for Hollow Knight, Blasphemous and BALL x PIT does), keep that list: it counts past
 progress, while a hook only sees unlocks made after it's installed. Hooks are for games whose save TrophyNX

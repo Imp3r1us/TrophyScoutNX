@@ -75,6 +75,19 @@ bool install(const Result& r, const std::string& root, const std::string& title_
              std::string& why);
 bool uninstall(const Result& r, const std::string& root, const std::string& title_id, std::string& why);
 
+// hook.txt in the package (and on the SD card's copy, switch/TrophyScout/hooks/<TID>/): what the console's
+// "check the running game" needs to read the hook's memory in the game.
+struct Info {
+    std::string build;                          // build_id_full
+    u64 counter = 0, bits = 0;
+    bool by_name = false;
+    std::vector<std::pair<u64, u32>> hooks;     // method address, the branch the patch puts there
+    std::vector<std::string> methods;
+    std::vector<Achievement> achievements;      // value, name, display
+};
+std::string infoText(const Result& r);
+bool parseInfo(const std::string& text, Info& out, std::string& why);
+
 // Unreal Engine games: the enums of achievement ids in main's reflection data (UENUMs), for the analysis.
 struct NamedEnum {
     std::string name;
