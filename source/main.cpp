@@ -380,9 +380,12 @@ int main(int argc, char* argv[]) {
                         } else if (FILE* old = std::fopen(mem.c_str(), "rb")) {
                             std::fclose(old);
                             applog::write("hook: global-metadata.mem.dat is from another build (marker %s, main %s): not used",
-                                          marker.substr(0, 16).c_str(), main_build.substr(0, 16).c_str());
-                            md_cache_note = "memory copy is from build " + marker.substr(0, 16) + ", main is " +
-                                            main_build.substr(0, 16) + ": not used (press - in the running game again)";
+                                          marker.empty() ? "none" : marker.substr(0, 16).c_str(), main_build.substr(0, 16).c_str());
+                            md_cache_note = "memory copy is from " +
+                                            (marker.empty() ? std::string("an unknown build (no marker)")
+                                                            : "build " + marker.substr(0, 16)) +
+                                            ", main is " + main_build.substr(0, 16) +
+                                            ": not used (press - in the running game again)";
                         }
                     }
                     if (!mf && active_target.title_id) mf = std::fopen((work_dir + "/global-metadata.dat").c_str(), "rb");
@@ -475,7 +478,7 @@ int main(int argc, char* argv[]) {
                                            "matched " + std::to_string(named) + "/" + std::to_string(last_analysis.reference.size()) +
                                                " PC / PS4 ids (" + std::to_string(last_hook.achievements.size()) + " hooked)");
                         }
-                        if (!md_cache_note.empty()) hook::addCheck(last_hook, "metadata cache", false, md_cache_note);
+                        if (!md_cache_note.empty() && !last_hook.ok) hook::addCheck(last_hook, "metadata cache", false, md_cache_note);
                         hook::summarize(last_hook);
                         for (const auto& l : last_hook.log) applog::write("hook: %s", l.c_str());
                         if (last_hook.ok) {
@@ -564,7 +567,7 @@ int main(int argc, char* argv[]) {
                                            "matched " + std::to_string(named) + "/" + std::to_string(last_analysis.reference.size()) +
                                                " PC / PS4 ids (" + std::to_string(last_hook.achievements.size()) + " hooked)");
                         }
-                        if (!md_cache_note.empty()) hook::addCheck(last_hook, "metadata cache", false, md_cache_note);
+                        if (!md_cache_note.empty() && !last_hook.ok) hook::addCheck(last_hook, "metadata cache", false, md_cache_note);
                         hook::summarize(last_hook);
                         for (const auto& l : last_hook.log) applog::write("hook: %s", l.c_str());
                         if (last_hook.ok) {
