@@ -543,6 +543,11 @@ std::string patchPath(const Result& r, const std::string& root, const std::strin
     return root + "/atmosphere/exefs_patches/TrophyScout_" + title_id + "/" + r.build_id_full + ".ips";
 }
 
+// Where versions before 0.6.0 (named GameUnlockNX) installed the patch.
+std::string legacyDir(const std::string& root, const std::string& title_id) {
+    return root + "/atmosphere/exefs_patches/GameUnlockNX_" + title_id;
+}
+
 bool exists(const std::string& path) {
     struct stat st;
     return stat(path.c_str(), &st) == 0;
@@ -556,13 +561,19 @@ bool ours(const std::string& path) {
     const size_t n = std::fread(buf, 1, sizeof(buf) - 1, fp);
     std::fclose(fp);
     buf[n] = 0;
-    return std::strstr(buf, "TrophyScout unlock hook") != nullptr;
+    return std::strstr(buf, "TrophyScout unlock hook") != nullptr || std::strstr(buf, "GameUnlockNX unlock hook") != nullptr;
+}
+
+// Deletes a patch installed under the old name, so the game isn't patched twice.
+void removeLegacy(const Result& r, const std::string& root, const std::string& title_id) {
+    std::remove((legacyDir(root, title_id) + "/" + r.build_id_full + ".ips").c_str());
+    rmdir(legacyDir(root, title_id).c_str());   // only if empty
 }
 
 } // namespace
 
 bool installed(const Result& r, const std::string& root, const std::string& title_id) {
-    return exists(patchPath(r, root, title_id));
+    return exists(patchPath(r, root, title_id)) || exists(legacyDir(root, title_id) + "/" + r.build_id_full + ".ips");
 }
 
 bool install(const Result& r, const std::string& root, const std::string& title_id, const std::string& game_name,
@@ -576,7 +587,9 @@ bool install(const Result& r, const std::string& root, const std::string& title_
             return false;
         }
     }
-    return writeFiles(r, root, title_id, game_name, why, false);
+    if (!writeFiles(r, root, title_id, game_name, why, false)) return false;
+    removeLegacy(r, root, title_id);
+    return true;
 }
 
 bool uninstall(const Result& r, const std::string& root, const std::string& title_id, std::string& why) {
@@ -586,6 +599,7 @@ bool uninstall(const Result& r, const std::string& root, const std::string& titl
         return false;
     }
     rmdir((root + "/atmosphere/exefs_patches/TrophyScout_" + title_id).c_str());   // only if empty
+    removeLegacy(r, root, title_id);
     const std::string list = root + "/switch/TrophyNX/games/" + title_id + ".json";
     if (ours(list)) std::remove(list.c_str());
     const std::string bak = list + ".bak";
