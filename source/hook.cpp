@@ -474,6 +474,50 @@ std::string ueEnumParam(const Image& img, const Relocs& rel, const std::string& 
     return std::string();
 }
 
+// The enums of achievement ids among Unreal's UENUMs: byte values, sentinels and markers dropped, condition
+// kinds (most members named ..._COUNT) and states left out.
+std::vector<UeEnum> ueAchievementEnums(const std::vector<UeEnum>& enums, std::vector<std::string>& log) {
+    std::vector<UeEnum> out;
+    for (const UeEnum& e : enums) {
+        if (!analyzer::isAchievementEnumName(e.name)) continue;
+        const std::string l = lower(e.name);
+        std::vector<il2cpp::EnumMember> members;
+        bool bytes = true;
+        size_t counts = 0;
+        for (const auto& m : e.members) {
+            if (m.value > 255) bytes = false;
+            const std::string ml = lower(m.name);
+            if (contains(ml, "count") || contains(ml, "value") || contains(ml, "num")) ++counts;
+            if (!analyzer::isSentinelMember(m.name) && !contains(ml, "_max") && m.value >= 0) members.push_back(m);
+        }
+        // Members after COUNT / MAX (VERIFY, REMOVE = 255) are markers, not achievements.
+        s64 end = INT64_MAX;
+        for (const auto& m : e.members) {
+            const std::string ml = lower(m.name);
+            auto ends = [&](const char* x) {
+                const size_t n = std::strlen(x);
+                return ml.size() >= n && ml.compare(ml.size() - n, n, x) == 0 && (ml.size() == n || ml[ml.size() - n - 1] == '_');
+            };
+            if (ends("count") || ends("max") || ends("num")) end = std::min(end, m.value);
+        }
+        members.erase(std::remove_if(members.begin(), members.end(), [&](const il2cpp::EnumMember& m) { return m.value >= end; }),
+                      members.end());
+        if (!bytes || members.size() < 2) continue;
+        // Achievement ids, not the kinds of condition they track (OCTOPATH II: MAIN_STORY_CLEAR_COUNT...).
+        if (counts * 4 > e.members.size()) {
+            log.push_back("enum " + e.name + ": left out (" + std::to_string(counts) + " of " +
+                            std::to_string(e.members.size()) + " members are counts: condition kinds, not achievements)");
+            continue;
+        }
+        if (contains(l, "status") || contains(l, "state")) {
+            log.push_back("enum " + e.name + ": left out (a state, not achievements)");
+            continue;
+        }
+        out.push_back(UeEnum{e.name, members});
+    }
+    return out;
+}
+
 s64 branchOffset(u32 w) {
     s64 off = w & 0x3FFFFFF;
     if (off & 0x2000000) off -= 0x4000000;
@@ -506,6 +550,18 @@ u64 thunkTarget(const Image& img, u64 thunk, u32& reg) {
 }
 
 } // namespace
+
+std::vector<NamedEnum> unrealAchievementEnums(const std::string& main_nso, std::string& why) {
+    std::vector<NamedEnum> out;
+    Image img;
+    if (!loadImage(main_nso, img, why)) return out;
+    std::vector<UeEnum> enums;
+    std::vector<UeFunction> functions;
+    unrealReflection(img, enums, functions);
+    std::vector<std::string> log;
+    for (auto& e : ueAchievementEnums(enums, log)) out.push_back(NamedEnum{e.name, e.members});
+    return out;
+}
 
 bool pcRelative(u32 i) {
     return (i & 0x1F000000u) == 0x10000000u ||   // ADR / ADRP
@@ -677,44 +733,10 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
         std::vector<UeEnum> enums;
         std::vector<UeFunction> functions;
         unrealReflection(img, enums, functions);
-        for (const UeEnum& e : enums) {
-            if (!analyzer::isAchievementEnumName(e.name)) continue;
-            const std::string l = lower(e.name);
-            std::vector<il2cpp::EnumMember> members;
-            bool bytes = true;
-            size_t counts = 0;
-            for (const auto& m : e.members) {
-                if (m.value > 255) bytes = false;
-                const std::string ml = lower(m.name);
-                if (contains(ml, "count") || contains(ml, "value") || contains(ml, "num")) ++counts;
-                if (!analyzer::isSentinelMember(m.name) && !contains(ml, "_max") && m.value >= 0) members.push_back(m);
-            }
-            // Members after COUNT / MAX (VERIFY, REMOVE = 255) are markers, not achievements.
-            s64 end = INT64_MAX;
-            for (const auto& m : e.members) {
-                const std::string ml = lower(m.name);
-                auto ends = [&](const char* x) {
-                    const size_t n = std::strlen(x);
-                    return ml.size() >= n && ml.compare(ml.size() - n, n, x) == 0 && (ml.size() == n || ml[ml.size() - n - 1] == '_');
-                };
-                if (ends("count") || ends("max") || ends("num")) end = std::min(end, m.value);
-            }
-            members.erase(std::remove_if(members.begin(), members.end(), [&](const il2cpp::EnumMember& m) { return m.value >= end; }),
-                          members.end());
-            if (!bytes || members.size() < 2) continue;
-            // Achievement ids, not the kinds of condition they track (OCTOPATH II: MAIN_STORY_CLEAR_COUNT...).
-            if (counts * 4 > e.members.size()) {
-                r.log.push_back("enum " + e.name + ": left out (" + std::to_string(counts) + " of " +
-                                std::to_string(e.members.size()) + " members are counts: condition kinds, not achievements)");
-                continue;
-            }
-            if (contains(l, "status") || contains(l, "state")) {
-                r.log.push_back("enum " + e.name + ": left out (a state, not achievements)");
-                continue;
-            }
-            r.log.push_back("enum " + e.name + ": " + std::to_string(members.size()) + " achievements");
-            if (members.size() > best_members.size()) {
-                best_members = members;
+        for (const UeEnum& e : ueAchievementEnums(enums, r.log)) {
+            r.log.push_back("enum " + e.name + ": " + std::to_string(e.members.size()) + " achievements");
+            if (e.members.size() > best_members.size()) {
+                best_members = e.members;
                 best_enum = e.name;
             }
         }

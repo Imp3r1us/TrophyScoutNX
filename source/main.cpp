@@ -284,6 +284,25 @@ int main(int argc, char* argv[]) {
                 }
                 analyzer::guessReader(last_analysis);
 
+                // Unreal Engine: the achievement enums and their values, from the reflection data in main.
+                if (!applet_mode && std::find(last_analysis.engines.begin(), last_analysis.engines.end(), "Unreal Engine") !=
+                                         last_analysis.engines.end()) {
+                    std::string uwhy;
+                    std::vector<engines::Il2cppEnum> ue;
+                    for (const auto& e : hook::unrealAchievementEnums(work_nso, uwhy)) {
+                        engines::Il2cppEnum x;
+                        x.name = e.name;
+                        for (const auto& m : e.members) x.members.push_back(EnumMember{m.name, m.value});
+                        ue.push_back(std::move(x));
+                    }
+                    const size_t kept = engines::addAchievementEnums(ue, "main (Unreal reflection data)", last_analysis);
+                    applog::write("unreal: %zu achievement enum(s)%s%s", kept, uwhy.empty() ? "" : ", ", uwhy.c_str());
+                    if (kept) {
+                        last_analysis.notes.push_back("Unreal Engine: " + std::to_string(kept) +
+                                                      " achievement enum(s) with their values, from main's reflection data.");
+                    }
+                }
+
                 // PC / PS4 list of the same game (tools/fetch_steam.py, or pasted): names the drafts.
                 {
                     const std::string list_path = std::string(selector::kListsDir) + "/" + draft_id + ".txt";

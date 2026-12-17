@@ -107,6 +107,21 @@ int runReflistTests() {
         n = reflist::byNumber(std::vector<std::string>(ids.begin(), ids.begin() + 10), values);
         RCHECK(n[0] == -1);
     }
+    // apply(): names that don't match, numbered ids -> matched by number.
+    {
+        reflist::List l;
+        std::string why;
+        RCHECK(reflist::parse("ACHIEVEMENT_00 | Living Legend | all\nACHIEVEMENT_01 | The Quest Begins | out\n"
+                              "ACHIEVEMENT_02 | Robbin' Who? | Kandata\n", l, why));
+        Analysis d;
+        AchievementEnum e;
+        e.name = "EAchievement";
+        e.members = {EnumMember{"PLATINUM", 0}, EnumMember{"ACHIEVEMENT_DQ1_FIELD", 1}, EnumMember{"ACHIEVEMENT_DQ1_DEFEAT_Kandata", 2}};
+        d.achievement_enums.push_back(e);
+        RCHECK(reflist::apply(l, d) == 3);
+        const RefAchievement* k = analyzer::referenceFor(d, "ACHIEVEMENT_DQ1_DEFEAT_Kandata");
+        RCHECK(k && k->name == "Robbin' Who?" && k->how == "number");
+    }
 
     std::printf(g_fail ? "reflist: %d FAILURE(S)\n" : "reflist: all checks passed\n", g_fail);
     return g_fail;

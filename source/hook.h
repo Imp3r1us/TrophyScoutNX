@@ -75,6 +75,13 @@ bool install(const Result& r, const std::string& root, const std::string& title_
              std::string& why);
 bool uninstall(const Result& r, const std::string& root, const std::string& title_id, std::string& why);
 
+// Unreal Engine games: the enums of achievement ids in main's reflection data (UENUMs), for the analysis.
+struct NamedEnum {
+    std::string name;
+    std::vector<il2cpp::EnumMember> members;
+};
+std::vector<NamedEnum> unrealAchievementEnums(const std::string& main_nso, std::string& why);
+
 // Exposed for the tests.
 std::vector<u32> caveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, u32 limit, u32 displaced, u64 back);
 std::vector<u32> stringCaveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, const std::vector<u32>& table,

@@ -988,6 +988,14 @@ bool writeTrophyDraft(const std::string& path,
     for (size_t i = 0; i < a.achievement_ids.size(); ++i) {
         const FoundString& s = a.achievement_ids[i];
         if (enum_members.count(s.text)) continue;
+        // "EAchievement::ACHIEVEMENT_X" (Unreal's enum member names, kept as strings): the enum gave it.
+        const size_t scope = s.text.rfind("::");
+        if (scope != std::string::npos &&
+            (enum_members.count(s.text.substr(scope + 2)) ||
+             std::any_of(a.achievement_enums.begin(), a.achievement_enums.end(),
+                         [&](const AchievementEnum& e) { return e.name == s.text.substr(0, scope); }))) {
+            continue;   // also its markers (EAchievement::VERIFY)
+        }
         const RefAchievement* ref = referenceFor(a, s.text);
         const std::string pretty = ref ? ref->name : prettyAchievementName(s.text);
         const std::string base = slugify(pretty);

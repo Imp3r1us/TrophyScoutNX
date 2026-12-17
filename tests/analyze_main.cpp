@@ -4,6 +4,9 @@
 #include "analyzer.h"
 #include "engines.h"
 #include "nso.h"
+#include "hook.h"
+
+#include <algorithm>
 #include "reflist.h"
 
 #include <cstdio>
@@ -54,6 +57,18 @@ int main(int argc, char** argv) {
     Analysis a = analyzer::analyze(bin, layout);
     std::remove(bin.c_str());
     analyzer::guessReader(a);
+    // Unreal: achievement enums from main's reflection data, like the console app.
+    if (std::find(a.engines.begin(), a.engines.end(), "Unreal Engine") != a.engines.end()) {
+        std::string why;
+        std::vector<engines::Il2cppEnum> ue;
+        for (const auto& e : hook::unrealAchievementEnums(argv[1], why)) {
+            engines::Il2cppEnum x;
+            x.name = e.name;
+            for (const auto& m : e.members) x.members.push_back(EnumMember{m.name, m.value});
+            ue.push_back(x);
+        }
+        std::printf("unreal: %zu achievement enum(s)\n", engines::addAchievementEnums(ue, "main (Unreal reflection data)", a));
+    }
     for (int i = 4; i + 1 < argc; i += 2) {
         const std::string opt = argv[i];
         if (opt == "--meta") {

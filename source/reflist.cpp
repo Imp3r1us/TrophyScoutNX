@@ -195,6 +195,32 @@ size_t apply(const List& list, Analysis& a) {
         a.reference[static_cast<size_t>(m[i].ref)].how = m[i].how;
         ++n;
     }
+    // Few names matched, but the list's ids are numbered like the biggest enum's values (ACHIEVEMENT_00..).
+    const AchievementEnum* big = nullptr;
+    for (const auto& e : a.achievement_enums) {
+        if (!big || e.members.size() > big->members.size()) big = &e;
+    }
+    if (big && n * 2 < big->members.size()) {
+        std::vector<std::string> ids;
+        for (const auto& e : list.entries) ids.push_back(e.id);
+        std::vector<long long> values;
+        for (const auto& mbr : big->members) values.push_back(mbr.value);
+        const std::vector<int> num = byNumber(ids, values);
+        size_t by_number = 0;
+        for (size_t k = 0; k < num.size(); ++k) by_number += num[k] >= 0;
+        if (by_number > n) {
+            for (auto& r : a.reference) {
+                r.found.clear();
+                r.how.clear();
+            }
+            for (size_t k = 0; k < num.size(); ++k) {
+                if (num[k] < 0) continue;
+                a.reference[static_cast<size_t>(num[k])].found = big->members[k].name;
+                a.reference[static_cast<size_t>(num[k])].how = "number";
+            }
+            n = by_number;
+        }
+    }
     return n;
 }
 
