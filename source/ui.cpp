@@ -396,8 +396,9 @@ ResultTab buildHookTab(const hook::Result* r, const std::string& why, const std:
         L.push_back("No unlock hook for this game.");
         addWrapped(L, "Why: " + (r ? r->why : why), 5);
         L.push_back("");
-        L.push_back("Unlock hooks are made for Unity il2cpp games whose achievements are an enum");
-        L.push_back("passed to a method that unlocks (Cocoon: TriggerAchievementUnlock).");
+        L.push_back("Unlock hooks are made for Unity il2cpp and Unreal Engine games whose achievements");
+        L.push_back("are an enum or a name passed to a method that unlocks (Cocoon: TriggerAchievementUnlock,");
+        L.push_back("DQ I & II: RequestUnlockAchievement, Hollow Knight: AwardAchievement(\"KEY\")).");
         if (r) {
             L.push_back("");
             L.push_back("What was looked at:");
