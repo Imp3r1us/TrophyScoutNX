@@ -384,10 +384,7 @@ int main(int argc, char* argv[]) {
                     if (!active_target.title_id) {
                         if (mf) std::fclose(mf);
                         hook_why = "not an installed game";
-                    } else if ((record || !events.empty()) && applet_mode) {
-                        if (mf) std::fclose(mf);
-                        hook_why = "needs the memory of a full app: start the homebrew from a game (hold R)";
-                    } else if (record || !events.empty()) {
+                    } else if (record || !events.empty()) {   // only main is needed: fine in applet mode too
                         if (mf) std::fclose(mf);
                         ui::renderStageProgress(active_target.display_name, 6, 7,
                                                 record ? "Making a recording hook" : "Hooking the events file's events",
