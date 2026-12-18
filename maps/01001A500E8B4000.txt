@@ -1,0 +1,14 @@
+# SUPERHOT (Switch 01001A500E8B4000): the Switch code unlocks by its own keys, not Steam's api names.
+# <list id> = <game key>, applied by tools/fetch_steam.py when it writes lists/01001A500E8B4000.txt.
+# Found from the literals SUPERHOT's code passes (8 by words, the last 3 by hand from the descriptions).
+ACH_BULLET_SHOT = bullet_to_bullet
+ACH_BULLET_CUT = katana_to_bullet
+ACH_RIFLE_SHOOT_3 = rifle_kill_3
+ACH_JUMP_KILL = jump_kill
+ACH_GET_BACK = get_back_to_system
+ACH_HALL_OF_FAME = hall_of_fame
+ACH_ALL_ENDLLESS = all_endlless
+ACH_HACKING_READ = hacking_read
+ACH_SECRETS_FOUND = secrets_found
+ACH_SUBWAY = subway
+ACH_APPS = all_apps

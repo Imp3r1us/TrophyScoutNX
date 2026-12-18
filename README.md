@@ -97,6 +97,16 @@ match its 18 Switch values (the 18th, `Moon_Bullet3`, isn't on Steam).
 
 Fetched lists are for your own use: `lists/` is in `.gitignore`.
 
+**Other stores (0.15.19).** When Steam's list doesn't fit, `tools/fetch_list.py search "GAME"` lists the game's
+versions on every store Exophase knows (PS4 / PS5, Xbox, GOG, Epic, Origin, Stadia...) with their pages. Open one in
+your browser, save it (Ctrl+S), then `tools/fetch_list.py import page.html --tid <TID> --source "PS4 trophy list"`
+makes the list (Exophase, PSNProfiles, TrueTrophies-style pages, or a copied text list). The pages are read only
+from what you save: those sites block scripts.
+
+**Id maps (0.15.19).** Some games unlock by keys of their own. `maps/<TID>.txt` (committed: no store text, only
+`<list id> = <game key>` lines) is applied by both tools when they write the list, so the list's ids become the
+game's keys. SUPERHOT's is in `maps/01001A500E8B4000.txt`: with it all 11 Steam achievements match by id.
+
 ## Unlock hooks (Unity il2cpp, Unreal Engine, GameMaker and other engines)
 
 Some games keep no trace of their achievements in the save: on Switch the unlock goes to a platform
@@ -263,7 +273,14 @@ the key in a plain field with no getter (`Key`, offset from il2cpp's `fieldOffse
   following a `this.key` store to its reload), to the hooked methods and to the achievement lookups taking a key.
   When none of the PC list's ids is anywhere in the game's literals, those names are the list (at least 4, from half
   the calls or more), and the PC entries are matched to them by words. SUPERHOT: 29 names, 8 of Steam's 11 named
-  (`bullet_to_bullet`, `katana_to_bullet` and `rifle_kill_3` are Steam's three others, by hand). Not tested in game yet.
+  (`bullet_to_bullet`, `katana_to_bullet` and `rifle_kill_3` are Steam's three others, by hand: `maps/`). Not tested in game yet.
+
+**Other platforms' code, Goldberg-like (0.15.19).** Ports keep their other backends (`SteamAchievements`,
+`PS4TrophyManager`, `Microsoft.Xbox.Gdk`...). They were always left out as dead code; now such an unlock is kept when
+the game's own code calls it (a call from a class that isn't another platform's, an SDK sample or a test), ranked
+after the Switch's own candidates. An achievement object's id may also be another platform's field (`SteamId`,
+`XboxAch_ID`, `GogAchievementName`) when it has no plain `Id` / `Key`. No corpus game needs either yet (SIGNALIS's
+GDK unlock is called only by the SDK's sample script, and stays out).
 
 **Checking that it works, on the console.** Start the game, press HOME, open TrophyScout from the album
 and press **-** on the game list. Through Atmosphère's cheat service (`dmnt:cht`) it reads the running

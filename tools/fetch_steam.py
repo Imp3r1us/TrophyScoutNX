@@ -17,6 +17,10 @@ the title and --tid, which scout_batch (docs/BATCH.md) uses to match lists to ga
 <out>/.cache/ and reused unless --refresh. A name search that returns several games and no single exact title
 stops with the candidates (exit 3) instead of picking one: pass the app id.
 
+Id maps: when maps/<TID>.txt exists (committed, no store text: "<list id> = <game key>" lines), the list's ids are
+replaced by the game's own keys, for games whose Switch code unlocks by names of its own (SUPERHOT:
+ACH_BULLET_SHOT = bullet_to_bullet). The header then says which map was applied.
+
 The list is for your own use: don't commit it (lists/ is in .gitignore).
 """
 import argparse
@@ -116,6 +120,26 @@ def community_achievements(page):
     return out
 
 
+MAPS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "maps")
+
+
+def load_map(folder, tid):
+    """maps/<TID>.txt -> {list id: game key}; {} when there is none. '#' starts a comment."""
+    path = os.path.join(folder, tid.upper() + ".txt") if tid else None
+    out = {}
+    if not path or not os.path.exists(path):
+        return out, None
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.split("#", 1)[0].strip()
+            if "=" not in line:
+                continue
+            a, b = (x.strip() for x in line.split("=", 1))
+            if a and b:
+                out[a] = b
+    return out, path
+
+
 def clean(s):
     return " ".join(s.replace("|", "/").split())
 
@@ -128,6 +152,7 @@ def main():
     ap.add_argument("--out", default="lists", help="output folder (default: lists)")
     ap.add_argument("--cache", help="response cache folder (default: <out>/.cache)")
     ap.add_argument("--refresh", action="store_true", help="fetch again even when a cached response exists")
+    ap.add_argument("--maps", default=MAPS, help="id map folder (default: the repo's maps/)")
     args = ap.parse_args()
 
     if args.tid and not re.fullmatch(r"[0-9A-Fa-f]{16}", args.tid):
@@ -141,6 +166,10 @@ def main():
     if not achs:
         sys.exit(f"No achievements found for Steam app {appid}.")
 
+    idmap, map_path = load_map(args.maps, args.tid)
+    if idmap:
+        achs = [(idmap.get(a[0], a[0]),) + tuple(a[1:]) for a in achs]
+        print(f"Ids mapped to the game's keys: {sum(1 for k in idmap)} from {map_path}")
     os.makedirs(args.out, exist_ok=True)
     path = os.path.join(args.out, (args.tid.upper() if args.tid else f"steam_{appid}") + ".txt")
     with open(path, "w", encoding="utf-8", newline="\n") as f:
@@ -151,6 +180,8 @@ def main():
             f.write(f"# title: {clean(name)}\n")
         if args.tid:
             f.write(f"# tid: {args.tid.upper()}\n")
+        if idmap:
+            f.write(f"# ids: the game's own keys from maps/{args.tid.upper()}.txt ({len(idmap)} mapped)\n")
         for api, disp, desc, hidden in achs:
             f.write(f"{clean(api)} | {clean(disp)} | {clean(desc)}{' | hidden' if hidden else ''}\n")
     print(f"{len(achs)} achievements -> {path}")

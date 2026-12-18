@@ -291,6 +291,18 @@ bool idLikeParam(const std::string& name) {
            endsWith(l, "idx") || analyzer::achievementWord(l);
 }
 
+// A class of another platform's backend (SteamAchievements, PS4TrophyManager, XboxLiveAchievements...): usually dead
+// code on Switch, but some ports run it with a Switch stub underneath (see `make`).
+bool otherPlatform(const std::string& type) {
+    const std::string t = lower(type);
+    static const char* const kOther[] = {"steam", "xbox", "gdk", "ps3", "ps4", "ps5", "vita", "playstation", "psn", "gog",
+                                         "galaxy", "epic", "eos", "origin", "stadia", "uwp", "winplatform", "windows"};
+    for (const char* p : kOther) {
+        if (contains(t, p)) return true;
+    }
+    return false;
+}
+
 bool unlockingName(const std::string& method, const std::string& type, std::string& reason) {
     const std::string l = lower(method), t = lower(type);
     if (method.find('<') != std::string::npos) {
@@ -340,13 +352,9 @@ bool unlockingName(const std::string& method, const std::string& type, std::stri
             return false;
         }
     }
-    const char* other_platforms[] = {"steam", "xbox", "gdk", "ps3", "ps4", "ps5", "vita", "playstation", "gog", "epic", "uwp",
-                                     "winplatform", "windows"};
-    for (const char* p : other_platforms) {
-        if (contains(t, p)) {
-            reason = "other platform's code";
-            return false;
-        }
+    if (otherPlatform(t)) {
+        reason = "other platform's code";
+        return false;
     }
     return true;
 }
@@ -1793,7 +1801,7 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
     // The platform layer first (the last call before the console's own service), then plain unlock verbs.
     auto rankOf = [](const std::string& name, const std::string& owner) {
         const std::string l = lower(name);
-        const int platform = contains(lower(owner), "platform") ? 4 : 0;
+        const int platform = (contains(lower(owner), "platform") ? 4 : 0) - (otherPlatform(owner) ? 8 : 0);
         return platform + (contains(l, "unlock") || contains(l, "trigger") || contains(l, "award") || contains(l, "grant") ? 2 : 1) +
                (analyzer::achievementWord(l) ? 1 : 0);
     };
@@ -2002,6 +2010,53 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
         return addr;
     };
 
+    // Goldberg-like: another platform's unlock (SteamAchievements.Unlock, PS4Trophies.Award...) is kept when the
+    // game's own code calls it on Switch (a b / bl from a method of a class that isn't another platform's: the port
+    // runs that backend over a Switch stub). Calls only from other platforms' code or an SDK's sample scripts (SIGNALIS:
+    // the Xbox GDK wrapper, called by UnlockAchievementSampleLogic) are dead on Switch. Those kept rank after every other candidate.
+    std::map<u64, std::vector<u64>> callers;   // target -> call sites
+    std::vector<std::pair<u64, std::string>> owner_at;   // method code address -> its class, sorted
+    bool callers_known = false;
+    auto unlocks = [&](const il2cpp::MethodDef& m, const std::string& owner, std::string& reason) {
+        if (unlockingName(m.name, owner, reason)) return true;
+        if (reason != "other platform's code") return false;
+        if (!callers_known) {
+            callers_known = true;
+            for (u64 a = img.text_off; a + 4 <= img.text_off + img.text_size; a += 4) {
+                const u32 i = img.rd32(a);
+                if ((i & 0x7C000000u) == 0x14000000u) {
+                    callers[static_cast<u64>(static_cast<s64>(a) + signExtend(i & 0x3FFFFFFu, 26) * 4)].push_back(a);
+                }
+            }
+            for (size_t k = 0; k < md.methodCount(); ++k) {
+                const il2cpp::MethodDef x = md.method(k);
+                if (x.declaring_type < 0) continue;
+                std::string why;
+                const u64 at = codeOf(x, why);
+                if (at) owner_at.emplace_back(at, md.type(static_cast<size_t>(x.declaring_type)).full());
+            }
+            std::sort(owner_at.begin(), owner_at.end());
+        }
+        std::string why;
+        const u64 addr = codeOf(m, why);
+        const auto it = addr ? callers.find(addr) : callers.end();
+        if (it == callers.end()) return false;
+        for (u64 site : it->second) {
+            auto o = std::upper_bound(owner_at.begin(), owner_at.end(), std::make_pair(site, std::string("\xff")));
+            if (o == owner_at.begin()) continue;
+            --o;
+            const std::string lo = lower(o->second);
+            if (otherPlatform(o->second) || contains(lo, "sample") || contains(lo, "example") || contains(lo, "demo") ||
+                contains(lo, "test")) {
+                continue;   // an SDK's sample scripts call it, not the game
+            }
+            r.log.push_back("  kept " + owner + "." + m.name + ": another platform's code, called by " + o->second);
+            reason.clear();
+            return true;
+        }
+        return false;
+    };
+
     // Does this metadata belong to this main? Most property accessors are a load or store through x0 and a ret: at
     // the right slots far more of them are than one or two slots off. A base game's metadata with an update's main
     // (the update's RomFS couldn't be read) gives no such peak: the hooks would patch other functions.
@@ -2099,7 +2154,7 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
             Candidate c;
             c.t.method = owner.full() + "." + m.name + "(" + md.param(static_cast<size_t>(m.param_start)).name + ")";
             std::string reason;
-            if (!unlockingName(m.name, owner.full(), reason)) {
+            if (!unlocks(m, owner.full(), reason)) {
                 r.log.push_back("  left out " + c.t.method + ": " + reason);
                 continue;
             }
@@ -2248,16 +2303,34 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
                 }
                 static const char* const kFieldNames[] = {"id", "key", "apiname", "apiid", "achievementid", "steamid",
                                                           "platformid", "identifier", "internalname", "achievementkey"};
+                // Then another platform's id for it (SteamId, XboxAch_ID, GogAchievementName...): the same names
+                // on every store, so a PC or console list matches them.
+                auto platformId = [](std::string l) {
+                    l.erase(std::remove(l.begin(), l.end(), '_'), l.end());
+                    static const char* const kStores[] = {"steam", "xbox", "xbl", "gdk", "psn", "ps4", "ps5", "ps", "gog",
+                                                          "galaxy", "epic", "eos", "stadia"};
+                    for (const char* st : kStores) {
+                        if (l.rfind(st, 0) != 0) continue;
+                        std::string rest = l.substr(std::string(st).size());
+                        for (const char* mid : {"achievement", "trophy", "ach", "api", ""}) {
+                            if (rest.rfind(mid, 0) == 0) {
+                                const std::string end = rest.substr(std::string(mid).size());
+                                if (end == "id" || end == "name" || end == "key") return true;
+                            }
+                        }
+                    }
+                    return false;
+                };
+                for (int pass = 0; pass < 2 && best_off < 0; ++pass)
                 for (size_t tt : chain) {
                     const il2cpp::TypeDef td = md.type(tt);
                     for (u16 k = 0; k < td.field_count && td.field_start >= 0 && best_off < 0; ++k) {
                         const il2cpp::FieldDef f = md.field(static_cast<size_t>(td.field_start) + k);
                         std::string l = lower(f.name);
                         if (l.size() > 1 && (l[0] == '_' || l.rfind("m_", 0) == 0)) l = l.substr(l[0] == '_' ? 1 : 2);
-                        if (std::find_if(std::begin(kFieldNames), std::end(kFieldNames),
-                                         [&](const char* x) { return l == x; }) == std::end(kFieldNames)) {
-                            continue;
-                        }
+                        const bool named = std::find_if(std::begin(kFieldNames), std::end(kFieldNames),
+                                                        [&](const char* x) { return l == x; }) != std::end(kFieldNames);
+                        if (pass == 0 ? !named : !platformId(l)) continue;
                         u8 kind = 0;
                         u16 attrs = 0;
                         if (!binaryType(img, rel_obj, md_reg, f.type, kind, attrs) || kind != 0x0E || (attrs & 0x10)) continue;
@@ -2276,7 +2349,7 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
             std::string reason;
             const bool acquired = contains(lower(m.name), "acquire");   // OnAcquired(bool): a flag-change handler
             if (!analyzer::achievementWord(lower(owner.full() + "." + m.name)) ||
-                (!unlockingName(m.name, owner.full(), reason) && !acquired)) {
+                (!unlocks(m, owner.full(), reason) && !acquired)) {
                 continue;
             }
             s32 field = -1, require = -1;
@@ -2376,7 +2449,7 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
             Candidate c;
             c.t.method = owner.full() + "." + m.name + "(" + md.param(static_cast<size_t>(m.param_start + k)).name + ")";
             std::string reason;
-            if (!unlockingName(m.name, owner.full(), reason)) continue;   // too many to log
+            if (!unlocks(m, owner.full(), reason)) continue;   // too many to log
             if (m.flags & 0x400) {
                 r.log.push_back("  left out " + c.t.method + ": abstract");
                 continue;
@@ -2413,7 +2486,7 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
                 Candidate c;
                 c.t.method = owner.full() + "." + m.name + "(" + p.name + ")";
                 std::string reason;
-                if (!unlockingName(m.name, owner.full(), reason)) continue;
+                if (!unlocks(m, owner.full(), reason)) continue;
                 if (m.flags & 0x400) {
                     r.log.push_back("  left out " + c.t.method + ": abstract");
                     continue;

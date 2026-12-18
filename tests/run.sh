@@ -25,6 +25,7 @@ python3 tests/make_batch_fixture.py "$out/test.nso" "$out/fx"
 SCOUT_BATCH_BIN="$out/scout_batch" sh tools/batch.sh --stages > /dev/null
 python3 tests/batch_e2e.py "$out/scout_batch" "$out/fx" "$out"
 python3 tests/fetch_steam_test.py
+python3 tests/fetch_list_test.py
 
 # Native (any engine) hook finder, end to end on a tiny libnx program.
 sh tests/native_test.sh

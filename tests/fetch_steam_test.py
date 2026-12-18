@@ -69,5 +69,18 @@ with tempfile.TemporaryDirectory() as d:
         fetch_steam.main()
     check(len(calls) == 1, "--refresh fetches again")
 
+# maps/<TID>.txt replaces the list's ids by the game's own keys.
+with tempfile.TemporaryDirectory() as d:
+    maps = os.path.join(d, "maps")
+    os.makedirs(maps)
+    with open(os.path.join(maps, "0100000000001000.txt"), "w", encoding="utf-8") as f:
+        f.write("# comment\nACH_WIN = win_key  # trailing\n")
+    sys.argv = ["fetch_steam.py", "10", "--tid", "0100000000001000", "--out", d, "--maps", maps]
+    with redirect_stdout(io.StringIO()):
+        fetch_steam.main()
+    with open(os.path.join(d, "0100000000001000.txt"), encoding="utf-8") as f:
+        text = f.read()
+    check("win_key | Winner | Win / once" in text and "# ids: the game's own keys" in text, "map applied")
+
 print("fetch_steam: all checks passed" if not failures else "fetch_steam: %d FAILURE(S)" % failures)
 sys.exit(1 if failures else 0)
