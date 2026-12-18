@@ -18,6 +18,9 @@ A Switch homebrew research companion for [TrophyNX](https://github.com/Imp3r1us/
 
 ## Use
 
+Download `TrophyScout.nro` from the [Releases](https://github.com/Imp3r1us/TrophyScoutNX/releases) page. Step-by-step guide:
+[docs/INSTALL.md](docs/INSTALL.md).
+
 1. Copy `TrophyScout.nro` to `sdmc:/switch/`.
 2. Put your console's `prod.keys` (Lockpick_RCM) in `sdmc:/switch/`. Games bought on the eShop also need
    `title.keys` there (their ticket is encrypted for your console). Keys are only read, never logged.
@@ -302,3 +305,6 @@ the console).
 docker run --rm -m 6g -v "$PWD":/src -w /src devkitpro/devkita64 make -j3
 docker run --rm -v "$PWD":/src -w /src devkitpro/devkita64 sh tests/run.sh   # host tests
 ```
+
+Releases: bump `APP_VERSION` in the Makefile and push to `main`; GitHub Actions builds and publishes it
+(`.github/workflows/release.yml`, details in [docs/INSTALL.md](docs/INSTALL.md#10-for-developers-building-and-releasing)).

@@ -1,0 +1,119 @@
+name: Release builds
+
+# Builds TrophyScout.nro and publishes it as a GitHub release, one per version.
+# - Push to main that changes the Makefile: if APP_VERSION has no release yet, it is built and released.
+# - Run by hand (Actions > Release builds > Run workflow): the current version, or with "all versions"
+#   every version in history that has no release yet. "rebuild" replaces the files of existing releases.
+
+on:
+  push:
+    branches: [main]
+    paths: [Makefile]
+  workflow_dispatch:
+    inputs:
+      all_versions:
+        description: Build every version in history that has no release yet
+        type: boolean
+        default: false
+      rebuild:
+        description: Also rebuild versions that already have a release (replaces their files)
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REBUILD: ${{ inputs.rebuild && 'true' || 'false' }}
+        run: bash .github/scripts/plan-releases.sh ${{ inputs.all_versions && 'all' || 'current' }} >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.matrix != '[]'
+    runs-on: ubuntu-latest
+    container: devkitpro/devkita64:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.sha }}
+      - name: Build
+        run: make -j3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TrophyScout-${{ matrix.version }}
+          path: TrophyScout.nro
+          if-no-files-found: error
+
+  release:
+    needs: [plan, build]
+    if: needs.plan.outputs.matrix != '[]' && !cancelled()
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 1   # oldest first, so releases are listed in order
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      V: ${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        id: dl
+        continue-on-error: true   # a version whose build failed is skipped
+        with:
+          name: TrophyScout-${{ matrix.version }}
+          path: dist
+      - name: Package
+        if: steps.dl.outcome == 'success'
+        run: |
+          mkdir -p sd/switch && cp dist/TrophyScout.nro sd/switch/
+          (cd sd && zip -qr "../dist/TrophyScout-$V-sd.zip" switch)
+          ls -l dist
+      - name: Release notes
+        if: steps.dl.outcome == 'success'
+        run: |
+          {
+            echo "## TrophyScout $V"
+            echo
+            if [ -n "${{ matrix.prev }}" ]; then range="${{ matrix.prev }}..${{ matrix.sha }}"; else range="${{ matrix.sha }}"; fi
+            git log --no-merges --format='- %s' "$range"
+            echo
+            echo "### Install"
+            echo
+            echo "Copy \`TrophyScout.nro\` to \`sdmc:/switch/\` (or extract \`TrophyScout-$V-sd.zip\` to the root of the SD card)."
+            echo "Full guide: [docs/INSTALL.md](https://github.com/${{ github.repository }}/blob/main/docs/INSTALL.md)."
+            echo
+            echo "Built from ${{ matrix.sha }} with devkitpro/devkita64. Testing build: check results on real games."
+          } > notes.md
+          cat notes.md
+      - name: Publish
+        if: steps.dl.outcome == 'success'
+        run: |
+          if gh release view "v$V" >/dev/null 2>&1; then
+            gh release upload "v$V" dist/* --clobber
+          else
+            gh release create "v$V" dist/* --target "${{ matrix.sha }}" --title "TrophyScout $V" \
+              --notes-file notes.md --prerelease=false --latest=${{ matrix.latest }}
+          fi
