@@ -147,6 +147,31 @@ int runHookTests() {
         HCHECK(c14[6] == 0x321A016B);   // orr  w11, w11, #0x40
         HCHECK(c14[7] == 0x3900152B);   // strb w11, [x9, #5]
     }
+    // Direct report to TrophyNX's port (SUPERHOT layout, words checked with objdump).
+    {
+        const std::vector<u32> rep = hook::reportCode(0x266A4D0, "A5700DCF22A5234A");
+        HCHECK(rep.size() * 4 == hook::kReportSize);
+        HCHECK(rep[0] == 0xA9BF07E0u && rep[1] == 0xD0FECCAAu && rep[2] == 0xCB0A012Fu);   // stp x0, x1; adrp x10, main; sub x15
+        HCHECK(rep[3] == 0x10000421u && rep[4] == 0xD40003E1u && rep[5] == 0x35000340u);   // adr x1, name; svc 0x1F; cbnz w0, out
+        HCHECK(std::count(rep.begin(), rep.end(), 0xD4000421u) == 1);                        // svc 0x21 SendSyncRequest
+        HCHECK(std::count(rep.begin(), rep.end(), 0xD40002C1u) == 1);                        // svc 0x16 CloseHandle
+        HCHECK(rep[36] == 0x3A786E74u && rep[37] == 0x6B6F6F68u && rep[38] == 0);            // "tnx:hook"
+        HCHECK(rep[39] == 0x48584E54u && rep[40] == 0xCF0D70A5u && rep[41] == 0x4A23A522u);  // 'TNXH', build id
+        HCHECK(hook::reportCode(0x266A4D0, "").empty());
+        // Plain cave + tst before the orr + 5 after the strb; the bounds check skips them all.
+        const std::vector<u32> plain = hook::caveCode(0x266A590, 0x3CA3480, 0x3CA3484, 1, 40, 0xD10083FF, 0x364624);
+        const std::vector<u32> rc = hook::caveCode(0x266A590, 0x3CA3480, 0x3CA3484, 1, 40, 0xD10083FF, 0x364624, 0x266A4D0);
+        HCHECK(rc.size() == plain.size() + 6);
+        HCHECK(rc[6] == 0x540001E2u);                                                        // b.hs past the report
+        HCHECK(rc[13] == 0x6A0D017Fu && rc[16] == 0x540000A1u && rc[17] == 0x91001129u);     // tst; b.ne; add x9, #4
+        HCHECK(rc[18] == 0xA9BF7BFDu && rc[19] == 0x97FFFFBDu && rc[20] == 0xA8C17BFDu);     // stp; bl report; ldp
+        // Event cave: the mask is a constant (mov w13) and the byte offset is the bit's.
+        const std::vector<u32> ev = hook::eventCaveCode(0x266A590, 0x3CA3480, 0x3CA3484, 13, 0xD10083FF, 0x364624, 0x266A4D0);
+        HCHECK(ev[6] == 0x721B017Fu && ev[9] == 0x540000C1u && ev[10] == 0x91001529u && ev[11] == 0x5280040Du);
+        HCHECK(ev[13] == 0x97FFFFC3u);
+        // Without a report address every cave is the plain one.
+        HCHECK(hook::eventCaveCode(0x146560, 0x25F64D0, 0x25F64D4, 0, 0xD103C3FF, 0x7EFE04, 0).size() == 10);
+    }
     // Native names: the first parameter of a mangled function.
     {
         hook::NativeName n;

@@ -170,7 +170,7 @@ struct NativeName {
 };
 bool demangleFirst(const std::string& mangled, NativeName& out);
 std::vector<u32> cstrCaveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, bool wide, const std::vector<u32>& table,
-                              u32 displaced, u64 back);
+                              u32 displaced, u64 back, u64 report = 0);
 
 // Adds a check (or updates the one of that name) and logs it.
 void addCheck(Result& r, const std::string& name, bool ok, const std::string& detail);
@@ -179,20 +179,35 @@ void addCheck(Result& r, const std::string& name, bool ok, const std::string& de
 void summarize(Result& r);
 
 // Exposed for the tests.
-std::vector<u32> gmStringCaveCode(u64 cave, u64 counter, u64 bits, const std::vector<u32>& table, u32 displaced, u64 back);
+std::vector<u32> gmStringCaveCode(u64 cave, u64 counter, u64 bits, const std::vector<u32>& table, u32 displaced, u64 back,
+                                  u64 report = 0);
 std::vector<u32> recordCaveCode(u64 cave, u64 slot, u32 displaced, u64 back);
-std::vector<u32> eventCaveCode(u64 cave, u64 counter, u64 bits, u32 bit, u32 displaced, u64 back);
-std::vector<u32> caveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, u32 limit, u32 displaced, u64 back);
+std::vector<u32> eventCaveCode(u64 cave, u64 counter, u64 bits, u32 bit, u32 displaced, u64 back, u64 report = 0);
+std::vector<u32> caveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, u32 limit, u32 displaced, u64 back,
+                          u64 report = 0);
 std::vector<u32> stringCaveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, const std::vector<u32>& table,
-                                u32 displaced, u64 back, s32 id_field = -1, s32 require_true = -1);
+                                u32 displaced, u64 back, s32 id_field = -1, s32 require_true = -1, u64 report = 0);
 u32 stringHash(const std::string& utf8);
 bool pcRelative(u32 instruction);
 bool movable(u32 instruction);   // can start a hooked function (PC-relative ones are rebuilt; literal SIMD loads can't)
 // Unreal name hook: reads the FName in xN from the name pool (blocks = &Blocks[0]), lowercase, "_<number-1>" when
 // it has a number, hashes it (ueNameHash of the ids) and sets the matching bit. progress: only when s0 >= 100.
 std::vector<u32> ueNameCaveCode(u64 cave, u64 counter, u64 bits, u64 blocks, u32 n, bool progress,
-                                const std::vector<u32>& table, u32 displaced, u64 back);
+                                const std::vector<u32>& table, u32 displaced, u64 back, u64 report = 0);
 u32 ueNameHash(std::string id);
+// Direct report to TrophyNX (its module's "tnx:hook" port, sys-trophynx 0.32.0+): when a cave sets a bit that was clear,
+// it also calls one shared routine with x9 = the bit's byte and w13 = its mask. The routine connects to the port,
+// sends {'TNXH', 1, build id bytes 0-7, main offset of the byte, mask} with the game's process id, closes the
+// session and returns; no port (older TrophyNX, module off) = nothing sent. The bit array stays the fallback.
+// Uses x9-x16 and the flags only (the caves run at a function's entry), keeps x0-x8 and the stack.
+std::vector<u32> reportCode(u64 at, const std::string& build_id_hex);
+constexpr u64 kReportSize = 48 * 4;   // reportCode's size, 16-aligned
+// The 5 instructions after a bit's strb (flags from tst of the old byte and the mask): b.ne past them; add x9, x9,
+// #byte_off; stp x29, x30; bl report; ldp. mask_imm >= 0: the mask is that constant (mov w13 before the bl, 6 then).
+void appendReport(std::vector<u32>& c, u64 cave, u64 report, u32 byte_off, s32 mask_imm = -1);
+// tst wOld, w13 (before the orr): flags for appendReport.
+inline u32 tstMask(u32 old_reg) { return 0x6A000000u | (13u << 16) | (old_reg << 5) | 31u; }
+
 // Appends to the cave `c` (at `cave`) the instruction found at `from`, rebuilt for its new place, and `b back`.
 void appendMoved(std::vector<u32>& c, u64 cave, u32 instruction, u64 from, u64 back);
 

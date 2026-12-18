@@ -282,6 +282,14 @@ after the Switch's own candidates. An achievement object's id may also be anothe
 `XboxAch_ID`, `GogAchievementName`) when it has no plain `Id` / `Key`. No corpus game needs either yet (SIGNALIS's
 GDK unlock is called only by the SDK's sample script, and stays out).
 
+**Direct report to TrophyNX (0.15.20).** The hook still sets its bit, and now, the first time a bit goes from 0 to 1,
+it also tells TrophyNX's live module directly: it connects to the module's `tnx:hook` port and sends the game's
+build, the bit's place and its mask (one message, closed at once). The module (sys-trophynx 0.32.0 or later) unlocks
+the matching achievement of the hook's list and shows the popup right away, even when the memory rules aren't
+reading the game (cheat service off, safe mode). With an older TrophyNX, or the module off, nothing is sent and the
+memory rule reads the bit as before. A shared 192-byte routine goes at the start of the hook's code room; when the
+longer code doesn't fit, the patch is the plain one (every corpus game fits).
+
 **Checking that it works, on the console.** Start the game, press HOME, open TrophyScout from the album
 and press **-** on the game list. Through Atmosphère's cheat service (`dmnt:cht`) it reads the running
 game's memory and shows whether the patch is applied (each hooked method's first instruction), how many

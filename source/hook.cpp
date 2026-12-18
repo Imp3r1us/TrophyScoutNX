@@ -728,11 +728,82 @@ u64 thunkFinalCall(const Image& img, u64 thunk) {
 
 } // namespace
 
+std::vector<u32> reportCode(u64 at, const std::string& build_id_hex) {
+    std::vector<u32> c;
+    if (build_id_hex.size() < 16) return c;
+    u8 build[8];
+    for (int i = 0; i < 8; ++i) build[i] = static_cast<u8>(std::stoul(build_id_hex.substr(static_cast<size_t>(i) * 2, 2), nullptr, 16));
+    auto pc = [&] { return at + c.size() * 4; };
+    auto str = [&](u32 rt, u32 off) { c.push_back(0xB9000000u | ((off / 4) << 10) | (10u << 5) | rt); };   // str wT, [x10, #off]
+    auto mov = [&](u32 rd, u32 v) { c.push_back(0x52800000u | (v << 5) | rd); };                           // movz wD, #v
+    std::vector<std::pair<size_t, u32>> lits;   // (instruction, data word index): ldr / adr to fix up
+    c.push_back(0xA9BF07E0u);                                              // stp  x0, x1, [sp, #-16]!
+    const s64 page = (0 - static_cast<s64>(pc() & ~0xFFFull)) / 4096;     // adrp x10, main (offset 0)
+    c.push_back(0x90000000u | ((static_cast<u32>(page) & 3) << 29) | (((static_cast<u32>(page) >> 2) & 0x7FFFF) << 5) | 10);
+    c.push_back(0xCB0A012Fu);                                              // sub  x15, x9, x10: the byte's main offset
+    lits.emplace_back(c.size(), 0);
+    c.push_back(0x10000001u);                                              // adr  x1, "tnx:hook"
+    c.push_back(0xD40003E1u);                                              // svc  0x1F ConnectToNamedPort
+    const size_t cbnz = c.size();
+    c.push_back(0x35000000u);                                              // cbnz w0, out (no port)
+    c.push_back(0x2A0103F0u);                                              // mov  w16, w1: the session
+    c.push_back(0xD53BD06Au);                                              // mrs  x10, tpidrro_el0: the IPC buffer
+    mov(11, 4); str(11, 0);                                                // type 4 (request)
+    mov(11, 6); c.push_back(0x72B0000Bu); str(11, 4);                      // 6 data words, special header
+    mov(11, 1); str(11, 8);                                                // send the process id
+    str(31, 12); str(31, 16);                                              // (the kernel writes it)
+    lits.emplace_back(c.size(), 3);
+    c.push_back(0x1800000Bu); str(11, 20);                                 // ldr w11, 'TNXH'
+    mov(11, 1); str(11, 24);                                               // version 1
+    lits.emplace_back(c.size(), 4);
+    c.push_back(0x1800000Bu); str(11, 28);                                 // build id 0-3
+    lits.emplace_back(c.size(), 5);
+    c.push_back(0x1800000Bu); str(11, 32);                                 // build id 4-7
+    str(15, 36);                                                           // offset
+    str(13, 40);                                                           // mask
+    c.push_back(0x2A1003E0u);                                              // mov  w0, w16
+    c.push_back(0xD4000421u);                                              // svc  0x21 SendSyncRequest
+    c.push_back(0x2A1003E0u);                                              // mov  w0, w16
+    c.push_back(0xD40002C1u);                                              // svc  0x16 CloseHandle
+    c[cbnz] |= (static_cast<u32>(c.size() - cbnz) & 0x7FFFF) << 5;
+    c.push_back(0xA8C107E0u);                                              // out: ldp x0, x1, [sp], #16
+    c.push_back(0xD65F03C0u);                                              // ret
+    while (c.size() % 4) c.push_back(0xD503201Fu);
+    const size_t data = c.size();
+    c.push_back(0x3A786E74u);   // "tnx:"
+    c.push_back(0x6B6F6F68u);   // "hook"
+    c.push_back(0);             // NUL
+    c.push_back(0x48584E54u);   // 'TNXH'
+    u32 lo = 0, hi = 0;
+    for (int i = 0; i < 4; ++i) lo |= static_cast<u32>(build[i]) << (8 * i), hi |= static_cast<u32>(build[4 + i]) << (8 * i);
+    c.push_back(lo);
+    c.push_back(hi);
+    for (const auto& l : lits) {
+        const u32 off = static_cast<u32>((data + l.second - l.first) * 4);
+        if ((c[l.first] & 0x9F000000u) == 0x10000000u) c[l.first] |= ((off & 3) << 29) | (((off >> 2) & 0x7FFFF) << 5);   // adr
+        else c[l.first] |= ((off / 4) & 0x7FFFF) << 5;                                                                 // ldr literal
+    }
+    while (c.size() * 4 < kReportSize) c.push_back(0xD503201Fu);
+    return c;
+}
+
+void appendReport(std::vector<u32>& c, u64 cave, u64 report, u32 byte_off, s32 mask_imm) {
+    if (!report) return;
+    const u32 n = mask_imm >= 0 ? 6 : 5;   // past add, [mov], stp, bl, ldp
+    c.push_back(0x54000001u | ((n & 0x7FFFF) << 5));                                    // b.ne past (was already set)
+    c.push_back(0x91000000u | (byte_off << 10) | (9 << 5) | 9);                          // add  x9, x9, #byte
+    if (mask_imm >= 0) c.push_back(0x52800000u | (static_cast<u32>(mask_imm) << 5) | 13);  // mov  w13, #mask
+    c.push_back(0xA9BF7BFDu);                                                             // stp  x29, x30, [sp, #-16]!
+    const u64 from = cave + c.size() * 4;
+    c.push_back(0x94000000u | (static_cast<u32>((static_cast<s64>(report) - static_cast<s64>(from)) / 4) & 0x3FFFFFFu));   // bl report
+    c.push_back(0xA8C17BFDu);                                                             // ldp  x29, x30, [sp], #16
+}
+
 // An Unreal name (xN = FName) read from the name pool, lowercased, with "_<number-1>" when it has a number,
 // hashed like stringHash and looked up in the table. Only temporaries (x9-x17, s16, flags) are used. progress:
 // skip calls whose s0 is below 100.0 (WriteAchievementProgress's percentage).
 std::vector<u32> ueNameCaveCode(u64 cave, u64 counter, u64 bits, u64 blocks, u32 n, bool progress,
-                                const std::vector<u32>& table, u32 displaced, u64 back) {
+                                const std::vector<u32>& table, u32 displaced, u64 back, u64 report) {
     std::vector<u32> c;
     auto at = [&]() { return static_cast<s64>(c.size()); };
     auto imm19 = [](s64 words) { return (static_cast<u32>(words) & 0x7FFFF) << 5; };
@@ -830,8 +901,10 @@ std::vector<u32> ueNameCaveCode(u64 cave, u64 counter, u64 bits, u64 blocks, u32
     c.push_back(0x12000800u | (10 << 5) | 15);                                           // and  w15, w10, #7
     c.push_back(0x52800000u | (1 << 5) | 13);                                            // mov  w13, #1
     c.push_back(0x1AC02000u | (15 << 16) | (13 << 5) | 13);                              // lsl  w13, w13, w15
+    if (report) c.push_back(tstMask(14));                                                // tst  w14, w13
     c.push_back(0x2A000000u | (13 << 16) | (14 << 5) | 14);                              // orr  w14, w14, w13
     c.push_back(0x39000000u | (bits_off << 10) | (9 << 5) | 14);                         // strb w14, [x9, #bits]
+    appendReport(c, cave, report, bits_off);
     const s64 done = at();
     for (s64 i : to_done) c[static_cast<size_t>(i)] |= imm19(done - i);
     appendMoved(c, cave, displaced, back - 4, back);                                     // the moved instruction, b back
@@ -954,7 +1027,7 @@ bool pcRelative(u32 i) {
 }
 
 // x9-x13 and the flags are free at a function's entry (AAPCS64 temporaries), so the cave needs no stack.
-std::vector<u32> caveCode(u64 cave, u64 counter, u64 bits, u32 a, u32 limit, u32 displaced, u64 back) {
+std::vector<u32> caveCode(u64 cave, u64 counter, u64 bits, u32 a, u32 limit, u32 displaced, u64 back, u64 report) {
     std::vector<u32> c;
     const s64 page = static_cast<s64>((counter & ~0xFFFull) - (cave & ~0xFFFull)) >> 12;
     const u32 immlo = static_cast<u32>(page) & 3, immhi = (static_cast<u32>(page) >> 2) & 0x7FFFF;
@@ -965,15 +1038,17 @@ std::vector<u32> caveCode(u64 cave, u64 counter, u64 bits, u32 a, u32 limit, u32
     c.push_back(0x11000000u | (1 << 10) | (10 << 5) | 10);                               // add  w10, w10, #1
     c.push_back(0xB9000000u | (9 << 5) | 10);                                            // str  w10, [x9]
     c.push_back(0x71000000u | (limit << 10) | (a << 5) | 31);                            // cmp  wA, #limit
-    c.push_back(0x54000000u | (9u << 5) | 2);                                            // b.hs +9 (done)
+    c.push_back(0x54000000u | ((report ? 15u : 9u) << 5) | 2);                           // b.hs done
     c.push_back(0x53000000u | (3 << 16) | (31 << 10) | (a << 5) | 10);                   // lsr  w10, wA, #3
     c.push_back(0x8B000000u | (10 << 16) | (9 << 5) | 9);                                // add  x9, x9, x10
     c.push_back(0x39400000u | (bits_off << 10) | (9 << 5) | 11);                         // ldrb w11, [x9, #4]
     c.push_back(0x12000800u | (a << 5) | 12);                                            // and  w12, wA, #7
     c.push_back(0x52800000u | (1 << 5) | 13);                                            // mov  w13, #1
     c.push_back(0x1AC02000u | (12 << 16) | (13 << 5) | 13);                              // lsl  w13, w13, w12
+    if (report) c.push_back(tstMask(11));                                                // tst  w11, w13
     c.push_back(0x2A000000u | (13 << 16) | (11 << 5) | 11);                              // orr  w11, w11, w13
     c.push_back(0x39000000u | (bits_off << 10) | (9 << 5) | 11);                         // strb w11, [x9, #4]
+    appendReport(c, cave, report, bits_off);
     appendMoved(c, cave, displaced, back - 4, back);                                 // the moved instruction, b back
     return c;
 }
@@ -1085,7 +1160,7 @@ static RamPlan planRam(u64 bss_end, u64 mapped, bool by_name, u64 nbits) {
 }
 
 std::vector<u32> stringCaveCode(u64 cave, u64 counter, u64 bits, u32 a, const std::vector<u32>& table, u32 displaced,
-                                u64 back, s32 field, s32 require_true) {
+                                u64 back, s32 field, s32 require_true, u64 report) {
     std::vector<u32> c;
     const s64 page = static_cast<s64>((counter & ~0xFFFull) - (cave & ~0xFFFull)) >> 12;
     const u32 immlo = static_cast<u32>(page) & 3, immhi = (static_cast<u32>(page) >> 2) & 0x7FFFF;
@@ -1149,8 +1224,10 @@ std::vector<u32> stringCaveCode(u64 cave, u64 counter, u64 bits, u32 a, const st
     c.push_back(0x12000800u | (10 << 5) | 15);                                           // and  w15, w10, #7
     c.push_back(0x52800000u | (1 << 5) | 13);                                            // mov  w13, #1
     c.push_back(0x1AC02000u | (15 << 16) | (13 << 5) | 13);                              // lsl  w13, w13, w15
+    if (report) c.push_back(tstMask(14));                                                // tst  w14, w13
     c.push_back(0x2A000000u | (13 << 16) | (14 << 5) | 14);                              // orr  w14, w14, w13
     c.push_back(0x39000000u | (bits_off << 10) | (9 << 5) | 14);                         // strb w14, [x9, #8]
+    appendReport(c, cave, report, bits_off);
     const s64 done = at();
     c[static_cast<size_t>(cbz_null)] = 0xB4000000u | imm19(done - cbz_null) | a;
     if (cbz_object >= 0) c[static_cast<size_t>(cbz_object)] = 0xB4000000u | imm19(done - cbz_object) | (c[static_cast<size_t>(cbz_object) + 1] >> 5 & 31);
@@ -2608,43 +2685,76 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
         return r;
     }
 
-    // IPS32: per hook, the branch at the method's entry and its cave.
-    const char magic[] = "IPS32";
-    r.ips.assign(magic, magic + 5);
-    if (spare_entry) {
-        std::vector<u8> ret;
-        put32(ret, 0xD65F03C0u);
-        ipsRecord(r.ips, spare_entry, ret);
-    }
-    u64 next = cave_start;
-    for (size_t i = 0; i < best.size(); ++i) {
-        Target t = best[i].t;
-        t.cave = next;
-        const std::vector<u32> code =
-            name_blocks ? ueNameCaveCode(t.cave, r.counter, r.bits, name_blocks, t.arg_register, true, table, t.first_instruction,
-                                         t.address + 4)
-            : by_name ? stringCaveCode(t.cave, r.counter, r.bits, t.arg_register, table, t.first_instruction, t.address + 4, t.id_field,
-                                       t.require_true)
-                    : caveCode(t.cave, r.counter, r.bits, t.arg_register, nbits, t.first_instruction, t.address + 4);
-        next = (t.cave + code.size() * 4 + 15) & ~15ull;
-        if (next > cave_end) {
+    // IPS32: per hook, the branch at the method's entry and its cave. First with the direct report (its routine at
+    // the start of the room, longer caves); when that doesn't fit what the plain caves fit, without it.
+    const std::vector<Target> chosen = [&] { std::vector<Target> v; for (const auto& b : best) v.push_back(b.t); return v; }();
+    const size_t log_before = r.log.size();
+    bool placed = false;
+    for (int pass = 0; pass < 2 && !placed; ++pass) {
+        const bool with_report = pass == 0 && r.build_id.size() >= 16;
+        if (pass == 0 && !with_report) continue;
+        r.log.resize(log_before);
+        r.hooks.clear();
+        r.resync.clear();
+        r.reenabled.clear();
+        const u64 report = with_report ? cave_start : 0;
+        const char magic[] = "IPS32";
+        r.ips.assign(magic, magic + 5);
+        if (spare_entry) {
+            std::vector<u8> ret;
+            put32(ret, 0xD65F03C0u);
+            ipsRecord(r.ips, spare_entry, ret);
+        }
+        u64 next = cave_start;
+        if (report) {
+            std::vector<u8> bytes;
+            for (u32 w : reportCode(report, r.build_id)) put32(bytes, w);
+            ipsRecord(r.ips, report, bytes);
+            next += kReportSize;
+        }
+        bool fits = true;
+        for (size_t i = 0; i < chosen.size(); ++i) {
+            Target t = chosen[i];
+            t.cave = next;
+            const std::vector<u32> code =
+                name_blocks ? ueNameCaveCode(t.cave, r.counter, r.bits, name_blocks, t.arg_register, true, table, t.first_instruction,
+                                             t.address + 4, report)
+                : by_name ? stringCaveCode(t.cave, r.counter, r.bits, t.arg_register, table, t.first_instruction, t.address + 4, t.id_field,
+                                           t.require_true, report)
+                        : caveCode(t.cave, r.counter, r.bits, t.arg_register, nbits, t.first_instruction, t.address + 4, report);
+            next = (t.cave + code.size() * 4 + 15) & ~15ull;
+            if (next > cave_end) {
+                fits = false;
+                break;
+            }
+            std::vector<u8> bytes;
+            for (u32 w : code) put32(bytes, w);
+            for (size_t o = 0; o < bytes.size(); o += 0xFFF0) {   // IPS records hold at most 64 KB
+                ipsRecord(r.ips, t.cave + o, std::vector<u8>(bytes.begin() + static_cast<long>(o),
+                                                             bytes.begin() + static_cast<long>(std::min(bytes.size(), o + 0xFFF0))));
+            }
+            std::vector<u8> branch;
+            put32(branch, 0x14000000u | (static_cast<u32>((static_cast<s64>(t.cave) - static_cast<s64>(t.address)) / 4) & 0x3FFFFFFu));
+            ipsRecord(r.ips, t.address, branch);
+            r.hooks.push_back(t);
+        }
+        if (!fits) {
+            if (report) continue;
             r.why = "no free space after .text for the hook code";
             return r;
         }
-        std::vector<u8> bytes;
-        for (u32 w : code) put32(bytes, w);
-        for (size_t o = 0; o < bytes.size(); o += 0xFFF0) {   // IPS records hold at most 64 KB
-            ipsRecord(r.ips, t.cave + o, std::vector<u8>(bytes.begin() + static_cast<long>(o),
-                                                         bytes.begin() + static_cast<long>(std::min(bytes.size(), o + 0xFFF0))));
+        if (!metadata.empty() && md.methodCount()) {
+            addReenable(img, md, r);
+            addResync(img, md, r, next, cave_end, ram_end, nbits);
+            if (report && r.resync.empty() &&
+                std::any_of(r.log.begin() + static_cast<long>(log_before), r.log.end(),
+                            [](const std::string& l) {
+                                return l.rfind("resync: left out", 0) == 0 && l.find(": no room after .text") != std::string::npos;
+                            }))
+                continue;   // the report took the resync's room: the resync matters more
         }
-        std::vector<u8> branch;
-        put32(branch, 0x14000000u | (static_cast<u32>((static_cast<s64>(t.cave) - static_cast<s64>(t.address)) / 4) & 0x3FFFFFFu));
-        ipsRecord(r.ips, t.address, branch);
-        r.hooks.push_back(t);
-    }
-    if (!metadata.empty() && md.methodCount()) {
-        addReenable(img, md, r);
-        addResync(img, md, r, next, cave_end, ram_end, nbits);
+        if (report) r.log.push_back("direct report: routine at " + hexOf(report) + " (TrophyNX's tnx:hook port; the bits stay)");
+        placed = true;
     }
     const char eof[] = "EEOF";
     r.ips.insert(r.ips.end(), eof, eof + 4);
@@ -2833,47 +2943,74 @@ bool buildId(const Image& img, Result& r) {
 }
 
 // Puts each hook's cave in the regions (in order) and writes the IPS: entry branch + cave, dead entries as ret.
-// code(i, cave) gives hook i's cave code. Hooks that don't fit are dropped (fit tells how many did).
+// code(i, cave, report) gives hook i's cave code. Hooks that don't fit are dropped (fit tells how many did).
+// reports: first with the direct report (reportCode at the first region's start), kept only when every hook the
+// plain caves fit still fits.
 template <typename CodeOf>
-bool placeHooks(Result& r, std::vector<Target>& targets, const std::vector<Region>& regions, CodeOf code, size_t& fit) {
-    const char magic[] = "IPS32";
-    r.ips.assign(magic, magic + 5);
-    for (const Region& g : regions) {
-        if (!g.dead) continue;
-        std::vector<u8> ret;
-        put32(ret, 0xD65F03C0u);
-        ipsRecord(r.ips, g.dead, ret);
-    }
-    size_t region = 0;
-    u64 next = regions.empty() ? 0 : regions[0].lo;
-    fit = 0;
-    for (size_t i = 0; i < targets.size(); ++i) {
-        Target& t = targets[i];
-        std::vector<u32> c = code(i, next);
-        while (region < regions.size() && next + c.size() * 4 > regions[region].hi) {
-            if (++region < regions.size()) next = regions[region].lo;
-            c = code(i, next);
+bool placeHooks(Result& r, std::vector<Target>& targets, const std::vector<Region>& regions, CodeOf code, size_t& fit,
+                bool reports = true) {
+    const size_t hooks_before = r.hooks.size();
+    auto place = [&](u64 report) {
+        const char magic[] = "IPS32";
+        r.ips.assign(magic, magic + 5);
+        r.hooks.resize(hooks_before);
+        for (const Region& g : regions) {
+            if (!g.dead) continue;
+            std::vector<u8> ret;
+            put32(ret, 0xD65F03C0u);
+            ipsRecord(r.ips, g.dead, ret);
         }
-        if (region >= regions.size()) break;
-        t.cave = next;
-        next += c.size() * 4;
-        std::vector<u8> bytes;
-        for (u32 w : c) put32(bytes, w);
-        ipsRecord(r.ips, t.cave, bytes);
-        std::vector<u8> branch;
-        put32(branch, 0x14000000u | (static_cast<u32>((static_cast<s64>(t.cave) - static_cast<s64>(t.address)) / 4) & 0x3FFFFFFu));
-        ipsRecord(r.ips, t.address, branch);
-        r.hooks.push_back(t);
-        ++fit;
+        size_t region = 0;
+        u64 next = regions.empty() ? 0 : regions[0].lo;
+        if (report) {
+            if (regions.empty() || regions[0].lo + kReportSize > regions[0].hi) return static_cast<size_t>(0);
+            std::vector<u8> bytes;
+            for (u32 w : reportCode(report, r.build_id)) put32(bytes, w);
+            ipsRecord(r.ips, report, bytes);
+            next += kReportSize;
+        }
+        size_t n = 0;
+        for (size_t i = 0; i < targets.size(); ++i) {
+            Target& t = targets[i];
+            std::vector<u32> c = code(i, next, report);
+            while (region < regions.size() && next + c.size() * 4 > regions[region].hi) {
+                if (++region < regions.size()) next = regions[region].lo;
+                c = code(i, next, report);
+            }
+            if (region >= regions.size()) break;
+            t.cave = next;
+            next += c.size() * 4;
+            std::vector<u8> bytes;
+            for (u32 w : c) put32(bytes, w);
+            ipsRecord(r.ips, t.cave, bytes);
+            std::vector<u8> branch;
+            put32(branch, 0x14000000u | (static_cast<u32>((static_cast<s64>(t.cave) - static_cast<s64>(t.address)) / 4) & 0x3FFFFFFu));
+            ipsRecord(r.ips, t.address, branch);
+            r.hooks.push_back(t);
+            ++n;
+        }
+        const char eof[] = "EEOF";
+        r.ips.insert(r.ips.end(), eof, eof + 4);
+        return n;
+    };
+    fit = place(0);
+    if (reports && fit && r.build_id.size() >= 16 && !regions.empty()) {
+        const std::vector<u8> plain_ips = r.ips;
+        const std::vector<Target> plain_hooks = r.hooks, plain_targets = targets;
+        if (place(regions[0].lo) >= fit) {
+            r.log.push_back("direct report: routine at " + hexOf(regions[0].lo) + " (TrophyNX's tnx:hook port; the bits stay)");
+        } else {
+            r.ips = plain_ips;
+            r.hooks = plain_hooks;
+            targets = plain_targets;
+        }
     }
-    const char eof[] = "EEOF";
-    r.ips.insert(r.ips.end(), eof, eof + 4);
     return fit > 0;
 }
 
 } // namespace
 
-std::vector<u32> eventCaveCode(u64 cave, u64 counter, u64 bits, u32 bit, u32 displaced, u64 back) {
+std::vector<u32> eventCaveCode(u64 cave, u64 counter, u64 bits, u32 bit, u32 displaced, u64 back, u64 report) {
     std::vector<u32> c;
     const s64 page = static_cast<s64>((counter & ~0xFFFull) - (cave & ~0xFFFull)) >> 12;
     const u32 immlo = static_cast<u32>(page) & 3, immhi = (static_cast<u32>(page) >> 2) & 0x7FFFF;
@@ -2885,8 +3022,10 @@ std::vector<u32> eventCaveCode(u64 cave, u64 counter, u64 bits, u32 bit, u32 dis
     c.push_back(0x11000000u | (1 << 10) | (10 << 5) | 10);                               // add  w10, w10, #1
     c.push_back(0xB9000000u | (9 << 5) | 10);                                            // str  w10, [x9]
     c.push_back(0x39400000u | (byte << 10) | (9 << 5) | 11);                             // ldrb w11, [x9, #byte]
+    if (report) c.push_back(0x72000000u | (immr << 16) | (11 << 5) | 31);                // tst  w11, #bit
     c.push_back(0x32000000u | (immr << 16) | (11 << 5) | 11);                            // orr  w11, w11, #bit
     c.push_back(0x39000000u | (byte << 10) | (9 << 5) | 11);                             // strb w11, [x9, #byte]
+    appendReport(c, cave, report, byte, static_cast<s32>(1u << (bit % 8)));
     appendMoved(c, cave, displaced, back - 4, back);                                 // the moved instruction, b back
     return c;
 }
@@ -3152,8 +3291,8 @@ Result makeEvents(const std::string& main_nso, const std::vector<EventSpec>& eve
     }
     const std::vector<Region> regions = codeRegions(img, table, targets.size() * 40, r.log);
     size_t fit = 0;
-    placeHooks(r, targets, regions, [&](size_t i, u64 cave) {
-        return eventCaveCode(cave, r.counter, r.bits, bit_of[i], targets[i].first_instruction, targets[i].address + 4);
+    placeHooks(r, targets, regions, [&](size_t i, u64 cave, u64 report) {
+        return eventCaveCode(cave, r.counter, r.bits, bit_of[i], targets[i].first_instruction, targets[i].address + 4, report);
     }, fit);
     if (fit < targets.size()) {
         r.why = "no room for the hook code (" + std::to_string(fit) + " of " + std::to_string(targets.size()) +
@@ -3484,9 +3623,9 @@ Result makeRecord(const std::string& main_nso, const std::vector<u8>& metadata) 
         }
         const std::vector<Region> regions = codeRegions(img, table, targets.size() * 24, r.log, &names);
         size_t fit = 0;
-        if (!placeHooks(r, targets, regions, [&](size_t i, u64 cave) {
+        if (!placeHooks(r, targets, regions, [&](size_t i, u64 cave, u64) {
                 return recordCaveCode(cave, r.bits + i, targets[i].first_instruction, targets[i].address + 4);
-            }, fit)) {
+            }, fit, false)) {
             r.why = "no free space after .text for the hook code";
             return r;
         }
@@ -3540,9 +3679,9 @@ Result makeRecord(const std::string& main_nso, const std::vector<u8>& metadata) 
     }
     const std::vector<Region> regions = codeRegions(img, table, targets.size() * 24, r.log);
     size_t fit = 0;
-    if (!placeHooks(r, targets, regions, [&](size_t i, u64 cave) {
+    if (!placeHooks(r, targets, regions, [&](size_t i, u64 cave, u64) {
             return recordCaveCode(cave, r.bits + i, targets[i].first_instruction, targets[i].address + 4);
-        }, fit)) {
+        }, fit, false)) {
         r.why = "no free space after .text and no unused old script for the hook code";
         return r;
     }
@@ -3556,7 +3695,8 @@ Result makeRecord(const std::string& main_nso, const std::vector<u8>& metadata) 
 
 // GameMaker (YYC) script called with a string: gml_Script_x(self, other, result, argc, args), args[0] an RValue
 // {RefString* at +0, kind at +12 (low 24 bits, 1 = string)}, RefString {const char* at +0}. FNV-1a over the bytes.
-std::vector<u32> gmStringCaveCode(u64 cave, u64 counter, u64 bits, const std::vector<u32>& table, u32 displaced, u64 back) {
+std::vector<u32> gmStringCaveCode(u64 cave, u64 counter, u64 bits, const std::vector<u32>& table, u32 displaced, u64 back,
+                                  u64 report) {
     std::vector<u32> c;
     const s64 page = static_cast<s64>((counter & ~0xFFFull) - (cave & ~0xFFFull)) >> 12;
     const u32 immlo = static_cast<u32>(page) & 3, immhi = (static_cast<u32>(page) >> 2) & 0x7FFFF;
@@ -3617,8 +3757,10 @@ std::vector<u32> gmStringCaveCode(u64 cave, u64 counter, u64 bits, const std::ve
     c.push_back(0x12000800u | (10 << 5) | 15);                                           // and  w15, w10, #7
     c.push_back(0x52800000u | (1 << 5) | 13);                                            // mov  w13, #1
     c.push_back(0x1AC02000u | (15 << 16) | (13 << 5) | 13);                              // lsl  w13, w13, w15
+    if (report) c.push_back(tstMask(14));                                                // tst  w14, w13
     c.push_back(0x2A000000u | (13 << 16) | (14 << 5) | 14);                              // orr  w14, w14, w13
     c.push_back(0x39000000u | (bits_off << 10) | (9 << 5) | 14);                         // strb w14, [x9, #8]
+    appendReport(c, cave, report, bits_off);
     const s64 done = at();
     for (s64 b : to_done) c[static_cast<size_t>(b)] |= imm19(done - b);
     appendMoved(c, cave, displaced, back - 4, back);                                 // the moved instruction, b back
@@ -3707,8 +3849,8 @@ Result makeGameMaker(const std::string& main_nso, const std::vector<std::string>
     std::vector<Target> targets{t};
     const std::vector<Region> regions = codeRegions(img, table, 64 * 4 + hashes.size() * 4, r.log);
     size_t fit = 0;
-    placeHooks(r, targets, regions, [&](size_t, u64 cave) {
-        return gmStringCaveCode(cave, r.counter, r.bits, hashes, t.first_instruction, t.address + 4);
+    placeHooks(r, targets, regions, [&](size_t, u64 cave, u64 report) {
+        return gmStringCaveCode(cave, r.counter, r.bits, hashes, t.first_instruction, t.address + 4, report);
     }, fit);
     if (!fit) {
         r.why = "no free space after .text and no unused old script for the hook code";
@@ -3725,7 +3867,7 @@ Result makeGameMaker(const std::string& main_nso, const std::vector<std::string>
 
 // Any engine: a C string (or UTF-16, wide) in x<a>; FNV-1a over its bytes (units), as bytesHash (stringHash) give.
 std::vector<u32> cstrCaveCode(u64 cave, u64 counter, u64 bits, u32 a, bool wide, const std::vector<u32>& table,
-                              u32 displaced, u64 back) {
+                              u32 displaced, u64 back, u64 report) {
     std::vector<u32> c;
     const s64 page = static_cast<s64>((counter & ~0xFFFull) - (cave & ~0xFFFull)) >> 12;
     const u32 immlo = static_cast<u32>(page) & 3, immhi = (static_cast<u32>(page) >> 2) & 0x7FFFF;
@@ -3774,8 +3916,10 @@ std::vector<u32> cstrCaveCode(u64 cave, u64 counter, u64 bits, u32 a, bool wide,
     c.push_back(0x12000800u | (10 << 5) | 15);                                           // and  w15, w10, #7
     c.push_back(0x52800000u | (1 << 5) | 13);                                            // mov  w13, #1
     c.push_back(0x1AC02000u | (15 << 16) | (13 << 5) | 13);                              // lsl  w13, w13, w15
+    if (report) c.push_back(tstMask(14));                                                // tst  w14, w13
     c.push_back(0x2A000000u | (13 << 16) | (14 << 5) | 14);                              // orr  w14, w14, w13
     c.push_back(0x39000000u | (bits_off << 10) | (9 << 5) | 14);                         // strb w14, [x9, #8]
+    appendReport(c, cave, report, bits_off);
     const s64 done = at();
     for (s64 b : to_done) c[static_cast<size_t>(b)] |= imm19(done - b);
     appendMoved(c, cave, displaced, back - 4, back);                                 // the moved instruction, b back
@@ -4548,11 +4692,13 @@ Result makeNative(const std::string& main_nso, const std::vector<std::string>& s
     for (const auto& p : picks) targets.push_back(p.t);
     const std::vector<Region> regions = codeRegions(img, std::vector<GmFunc>(), targets.size() * (64 * 4 + table.size() * 4), r.log);
     size_t fit = 0;
-    placeHooks(r, targets, regions, [&](size_t i, u64 cave) {
+    placeHooks(r, targets, regions, [&](size_t i, u64 cave, u64 report) {
         const Target& t = targets[i];
-        if (picks[i].kind == 'o') return stringCaveCode(cave, r.counter, r.bits, t.arg_register, table, t.first_instruction, t.address + 4, -1);
-        return by_name ? cstrCaveCode(cave, r.counter, r.bits, t.arg_register, picks[i].kind == 'w', table, t.first_instruction, t.address + 4)
-                       : caveCode(cave, r.counter, r.bits, t.arg_register, nbits, t.first_instruction, t.address + 4);
+        if (picks[i].kind == 'o')
+            return stringCaveCode(cave, r.counter, r.bits, t.arg_register, table, t.first_instruction, t.address + 4, -1, -1, report);
+        return by_name ? cstrCaveCode(cave, r.counter, r.bits, t.arg_register, picks[i].kind == 'w', table, t.first_instruction, t.address + 4,
+                                      report)
+                       : caveCode(cave, r.counter, r.bits, t.arg_register, nbits, t.first_instruction, t.address + 4, report);
     }, fit);
     if (!fit) {
         r.why = "no free space after .text for the hook code";
