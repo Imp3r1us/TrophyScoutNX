@@ -209,6 +209,21 @@ const char* kApiWords[] = {
     "percentages", "global", "ready", "call", "t", "c", "s", "u", "a", "f", "e", "async", "task", "unlocks",
 };
 
+// Epic Online Services SDK names (l lowercase): EOS_Achievements_CopyAchievementDefinitionV2ByIndex,
+// CopyAchievementDefinitionV2ByIndexOptionsInternal, Addnotifyachievementsunlockedv2ApiLatest,
+// HiddenAchievementIds_DEPRECATED, statName2AchievementProgressValues.
+bool eosSdkName(const std::string& l) {
+    if (startsWith(l, "eos_")) return true;
+    const char* markers[] = {"apilatest", "optionsinternal", "_deprecated", "definitionv2", "copyachievementdefinition",
+                             "copyplayerachievement", "copyunlockedachievement", "notifyachievementsunlocked",
+                             "statname2achievement", "playerachievement_release", "unlockedachievement_release",
+                             "definition_release"};
+    for (const char* m : markers) {
+        if (contains(l, m)) return true;
+    }
+    return false;
+}
+
 bool onlyApiWords(const std::string& s) {
     std::vector<std::string> words;
     std::string w;
@@ -649,6 +664,9 @@ bool looksLikeAchievementId(const std::string& s) {
     if (!has_digit && !has_upper && !has_sep) return false;
     if (!has_digit && onlyApiWords(s)) return false;
     if (contains(l, "steamapi") || contains(l, "isteamuserstats") || contains(l, "callresult")) return false;
+    // Epic Online Services SDK (C functions EOS_Achievements_..., the C# wrapper's names in global-metadata):
+    // Among Us listed 25 of them as achievements.
+    if (eosSdkName(l)) return false;
     // CamelCase without '_' or digits is a code name (HandleAchievementUnlocked, AchieveTypes, _trophySprites):
     // ids have separators or numbers (ACH_BOSS_RUSH, Trophy_01, ach12).
     {
@@ -691,6 +709,23 @@ bool looksLikeSaveHint(const std::string& s) {
 
     const std::string ext = extensionOf(l);
     if (ext.empty() || ext.size() > 5) return false;
+    // Random bytes that happen to end in ".sv" (Among Us: "m4Y.SV", "pP.sAv", ",.sv"): a real extension is in one
+    // case, and a name of fewer than 4 characters is a slot number ("0.sav") or a save word.
+    {
+        const std::string raw_ext = s.substr(s.size() - ext.size());
+        bool up = false, low = false;
+        for (char c : raw_ext) up |= isUpper(c), low |= c >= 'a' && c <= 'z';
+        if (up && low) return false;
+        const size_t slash = s.find_last_of("/\\:");
+        const std::string stem = s.substr(slash == std::string::npos ? 0 : slash + 1,
+                                          s.size() - ext.size() - 1 - (slash == std::string::npos ? 0 : slash + 1));
+        size_t alnum = 0, digits = 0;
+        for (char c : stem) alnum += isAlnum(c), digits += isDigit(c);
+        if (alnum == 0) return false;
+        bool save_word = false;
+        for (const char* w : kSaveWords) save_word |= contains(lower(stem), w);
+        if (stem.size() < 4 && digits != stem.size() && !save_word) return false;
+    }
     for (const char* e : kStrongSaveExt) {
         if (ext == e) return true;
     }

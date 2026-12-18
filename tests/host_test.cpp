@@ -68,6 +68,18 @@ int main(int argc, char** argv) {
     CHECK(!analyzer::looksLikeAchievementId("SteamAPI_ISteamUserStats_GetAchievementAndUnlockTime"));
     CHECK(analyzer::looksLikeAchievementId("ACHIEVEMENT_HERO_OF_LEGEND"));
     CHECK(analyzer::looksLikeAchievementId("ACH_12"));
+    // Among Us (0100B0C013912000): Epic Online Services SDK names, not achievements.
+    for (const char* x : {"EOS_Achievements_CopyAchievementDefinitionV2ByIndex", "EOS_Achievements_QueryDefinitions",
+                          "EOS_Achievements_PlayerAchievement_Release", "statName2AchievementProgressValues",
+                          "CopyAchievementDefinitionV2ByAchievementId", "Addnotifyachievementsunlockedv2ApiLatest",
+                          "CopyAchievementDefinitionV2ByIndexOptionsInternal", "HiddenAchievementIds_DEPRECATED"}) {
+        CHECK(!analyzer::looksLikeAchievementId(x));
+    }
+    // ...and random strings ending in ".sv" are not save files.
+    for (const char* x : {"m4Y.SV", "bGk.sV", ",.sv", "pP.sAv", "..sV"}) CHECK(!analyzer::looksLikeSaveHint(x));
+    for (const char* x : {"game.sav", "0.sav", "Save0.sv", "SLOT1.SAV", "save:/data.sav", "profile.dat"}) {
+        CHECK(analyzer::looksLikeSaveHint(x));
+    }
     // Seen on console (17 Dec 2026): ports' PS4/PS5/Xbox code and other code names taken for ids.
     for (const char* x : {"PS4TrophyManager", "PS5TrophyManager", "PS5TrophyId", "PS4TrophyId", "PS4AchievementsWorker",
                           "PS4AchievementManager", "XB1AchievementManager", "PS3GotAchivement",
