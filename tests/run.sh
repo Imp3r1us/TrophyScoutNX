@@ -27,6 +27,14 @@ python3 tests/batch_e2e.py "$out/scout_batch" "$out/fx" "$out"
 python3 tests/fetch_steam_test.py
 python3 tests/fetch_list_test.py
 
+# Direct report (0.15.20): the generated code run in an emulator, with and without TrophyNX's port. Needs the
+# Python "unicorn" package (pip install unicorn); skipped without it.
+g++ -std=gnu++17 -O1 -Isource tests/report_emit.cpp source/hook.cpp source/il2cpp.cpp source/analyzer.cpp source/nso.cpp \
+    source/scanner.cpp source/engines.cpp source/romfs.cpp source/json.cpp source/reflist.cpp -o "$out/report_emit"
+"$out/report_emit" "$out"
+if python3 -c "import unicorn" 2>/dev/null; then python3 tests/report_emu.py "$out" | tail -1
+else echo "report_emu: skipped (pip install unicorn to run it)"; fi
+
 # Native (any engine) hook finder, end to end on a tiny libnx program.
 sh tests/native_test.sh
 
