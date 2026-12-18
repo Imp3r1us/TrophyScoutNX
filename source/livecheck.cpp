@@ -2,6 +2,7 @@
 
 #include "game_selector.h"
 #include "hook.h"
+#include "tnxport.h"
 
 #include <switch.h>
 
@@ -393,6 +394,9 @@ ui::ResultTab run(std::string& title) {
     }
     L.push_back("");
     L.push_back("TrophyNX reads the same bits (its memory rules), as long as Atmosphere's cheats are on.");
+    Result port_rc = 0;
+    const tnxport::State port = tnxport::probe(&port_rc);
+    L.push_back(tnxport::line(port, port_rc, info.report != 0));   // -1: an older hook.txt, may have it
     serviceClose(&g_srv);
     return t;
 }

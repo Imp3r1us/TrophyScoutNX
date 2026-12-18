@@ -290,6 +290,12 @@ reading the game (cheat service off, safe mode). With an older TrophyNX, or the 
 memory rule reads the bit as before. A shared 192-byte routine goes at the start of the hook's code room; when the
 longer code doesn't fit, the patch is the plain one (every corpus game fits).
 
+**Is TrophyNX listening? (0.15.21)** The Hook tab and the running-game check (`-` on the game list) now say whether
+TrophyNX's live module is listening on `tnx:hook` (TrophyNX 0.37.0 or later): unlocks then show at once. If it isn't,
+they say so and that the bits still work, through the memory rules, with Atmosphere's cheats on. `hook.txt` records
+whether the patch carries the direct report. TrophyNX 0.37.0+ also warns, once per game version, when the game was
+updated and its TrophyScout patch is for the old version: analyze the game again to make a new one.
+
 **Checking that it works, on the console.** Start the game, press HOME, open TrophyScout from the album
 and press **-** on the game list. Through Atmosphère's cheat service (`dmnt:cht`) it reads the running
 game's memory and shows whether the patch is applied (each hooked method's first instruction), how many

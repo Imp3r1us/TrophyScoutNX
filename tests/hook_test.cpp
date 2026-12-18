@@ -69,6 +69,10 @@ int runHookTests() {
         HCHECK(info.methods.size() == 1 && info.methods[0] == t.method);
         HCHECK(info.achievements.size() == 2 && info.achievements[0].value == 3 && info.achievements[0].name == "Moon_Cloak4" &&
                info.achievements[0].display == "Moon Cloak 4" && info.achievements[1].display.empty());
+        HCHECK(info.report == 0);
+        r.log.push_back("direct report: routine at 0x266A4D0 (TrophyNX's tnx:hook port; the bits stay)");
+        HCHECK(hook::hasReport(r) && hook::parseInfo(hook::infoText(r), info, why) && info.report == 1);
+        HCHECK(hook::parseInfo("build AA\ncounter 0x10\nbits 0x14\nhook 0x8 0x14000002 M\n", info, why) && info.report == -1);
         HCHECK(!hook::parseInfo("# nothing\n", info, why));
     }
 

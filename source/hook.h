@@ -109,11 +109,13 @@ struct Info {
     u64 counter = 0, bits = 0;
     bool by_name = false;
     bool record = false;                        // run counters (u8 at bits + hook index), not achievements
+    int report = -1;                            // the patch carries the direct report: 1 / 0, -1 = hook.txt before 0.15.21
     std::vector<std::pair<u64, u32>> hooks;     // method address, the branch the patch puts there
     std::vector<std::string> methods;
     std::vector<Achievement> achievements;      // value, name, display
 };
 std::string infoText(const Result& r);
+bool hasReport(const Result& r);   // the patch carries the direct report (its log says where the routine is)
 bool parseInfo(const std::string& text, Info& out, std::string& why);
 
 // Unreal Engine games: the enums of achievement ids in main's reflection data (UENUMs), for the analysis.

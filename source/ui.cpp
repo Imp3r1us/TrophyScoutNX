@@ -4,6 +4,7 @@
 #include "hook.h"
 #include "nso.h"
 #include "scanner.h"
+#include "tnxport.h"
 
 #include <switch.h>
 #include <algorithm>
@@ -460,6 +461,12 @@ ResultTab buildHookTab(const hook::Result* r, const std::string& why, const std:
                       ".ips and adds the hook's achievements to switch/TrophyNX/games/<id>.json: the list's own rules "
                       "stay (copy as .json.bak), uninstall takes out only what the hook added. Restart the game after. TrophyNX needs "
                       "Atmosphere's cheats on to read the bits. Only unlocks from then on are seen.", 0);
+    {
+        const bool has_report = hook::hasReport(*r);
+        Result port_rc = 0;
+        const tnxport::State port = tnxport::probe(&port_rc);
+        addWrapped(L, tnxport::line(port, port_rc, has_report), 0);
+    }
     addWrapped(L, "Package (README + same files, for a PC): " + package_dir, 0);
     addWrapped(L, "If TrophyNX already reads this game's save, keep its list: it sees past progress, the hook only "
                   "sees unlocks from now on. Hooks are for games whose save TrophyNX can't read (COCOON).", 0);

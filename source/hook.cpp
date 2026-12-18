@@ -4953,6 +4953,12 @@ bool writeFiles(const Result& r, const std::string& dir, const std::string& titl
     return true;
 }
 
+bool hasReport(const Result& r) {
+    for (const auto& l : r.log)
+        if (l.rfind("direct report:", 0) == 0) return true;
+    return false;
+}
+
 std::string infoText(const Result& r) {
     std::string o = "# TrophyScout hook (read by \"check the running game\": - on the game list)\n";
     o += "build " + r.build_id_full + "\n";
@@ -4960,6 +4966,7 @@ std::string infoText(const Result& r) {
     o += "bits " + hexOf(r.bits) + "\n";
     o += std::string("by_name ") + (r.by_name ? "1" : "0") + "\n";
     if (r.record) o += "record 1\n";
+    if (!r.record) o += std::string("report ") + (hasReport(r) ? "1" : "0") + "\n";
     for (const auto& h : r.hooks) {
         const u32 branch = 0x14000000u | (static_cast<u32>((static_cast<s64>(h.cave) - static_cast<s64>(h.address)) / 4) & 0x3FFFFFFu);
         o += "hook " + hexOf(h.address) + " " + hexOf(branch) + " " + h.method + "\n";
@@ -4987,6 +4994,7 @@ bool parseInfo(const std::string& text, Info& out, std::string& why) {
         else if (key == "bits") out.bits = std::strtoull(rest.c_str(), nullptr, 0);
         else if (key == "by_name") out.by_name = rest == "1";
         else if (key == "record") out.record = rest == "1";
+        else if (key == "report") out.report = rest == "1" ? 1 : 0;
         else if (key == "hook") {
             char* end = nullptr;
             const u64 addr = std::strtoull(rest.c_str(), &end, 0);
