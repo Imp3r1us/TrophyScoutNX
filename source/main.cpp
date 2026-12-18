@@ -54,6 +54,23 @@ u64 freeHeap() {
     return (total > taken ? total - taken : 0) + static_cast<u64>(mi.fordblks);
 }
 
+// No unlock found: a recording hook instead, for any engine with names (Unity methods, Unreal functions, C#
+// port methods, native symbols). It unlocks nothing; it shows which functions run when the player earns
+// something, for an events file (switch/TrophyScout/events/<TID>.txt: id | function).
+void recordingInstead(hook::Result& r, const std::string& main_nso, const std::vector<u8>& metadata) {
+    if (r.ok) return;
+    hook::Result rec = hook::makeRecord(main_nso, metadata);
+    if (!rec.ok) {
+        r.log.push_back("no recording hook either: " + rec.why);
+        return;
+    }
+    std::vector<std::string> log = r.log;
+    log.push_back("no unlock found (" + r.why + "): a recording hook instead, to find the events");
+    log.insert(log.end(), rec.log.begin(), rec.log.end());
+    rec.log = log;
+    r = rec;
+}
+
 // Whether the hook step fits: main's image (to the end of .data), its largest compressed segment while it's
 // decompressed, the metadata, and as much again for its parsed tables, plus 32 MB for the rest. Logged either
 // way. A failed allocation aborts the homebrew (and with it hbloader), so this is checked first.
@@ -512,6 +529,7 @@ int main(int argc, char* argv[]) {
                             for (const auto& x : last_analysis.achievement_ids) ids.push_back(x.text);
                             last_hook = hook::makeNative(work_nso, ids);
                             if (!events_why.empty()) last_hook.log.push_back("events file: " + events_why);
+                            recordingInstead(last_hook, work_nso, std::vector<u8>());
                         } else if (record) {
                             // The game's own achievement script by name (PC list ids, then ids found in the game),
                             // else the recording hook. A file that says "record" always records.
@@ -595,6 +613,7 @@ int main(int argc, char* argv[]) {
                         for (const auto& s : last_analysis.achievement_ids) ids.push_back(s.text);
                         last_hook = hook::make(work_nso, metadata, ids);
                         hook_tried = true;
+                        recordingInstead(last_hook, work_nso, metadata);
                         for (auto& ach : last_hook.achievements) {
                             const RefAchievement* r = nullptr;
                             for (const auto& x : last_analysis.reference) {

@@ -1139,6 +1139,329 @@ std::vector<u32> stringCaveCode(u64 cave, u64 counter, u64 bits, u32 a, const st
     return c;
 }
 
+static u64 unityCodeOf(const Image& img, const il2cpp::Metadata& md, const il2cpp::MethodDef& m, std::string& reason);
+
+// ---- Resync: the game's own "send the achievements already earned" method ------------------------------------
+// PC and console builds often resend every earned achievement when the save loads (Steam missed one, a new PC):
+// that's why Goldberg shows old achievements. Some Switch ports keep that method but never call it (Cocoon's
+// StartupSequence.SyncAchievementUnlockState). The hook then calls it itself: from a method of its parameter's
+// type (whose x0 is the object it needs), on that method's 16th, 256th, 4096th... run, so after the save has
+// loaded. Each unlock it resends goes through the unlock hooks, which set their bits as for a new one.
+
+namespace {
+
+// Whether x0 may be read before it's written, on any path from `code` (conservative: unsure counts as read).
+bool readsX0(const Image& img, u64 code, int depth = 0) {
+    std::vector<u64> todo{code};
+    std::set<u64> seen;
+    const u64 end = img.text_off + img.text_size;
+    while (!todo.empty()) {
+        u64 a = todo.back();
+        todo.pop_back();
+        for (int n = 0; n < 256; ++n, a += 4) {
+            if (a < img.text_off || a >= end || !seen.insert(a).second) break;
+            if (seen.size() > 2048) return true;
+            const u32 i = img.rd32(a);
+            const u32 rd = i & 31, rn = (i >> 5) & 31, rm = (i >> 16) & 31;
+            if ((i & 0xFC000000u) == 0x14000000u) {                              // b
+                todo.push_back(static_cast<u64>(static_cast<s64>(a) + signExtend(i & 0x3FFFFFFu, 26) * 4));
+                break;
+            }
+            if ((i & 0xFC000000u) == 0x94000000u) {                               // bl: x0 may be its argument
+                const u64 t = static_cast<u64>(static_cast<s64>(a) + signExtend(i & 0x3FFFFFFu, 26) * 4);
+                if (depth >= 3 || readsX0(img, t, depth + 1)) return true;
+                break;                                                            // and x0 is clobbered after it
+            }
+            if (i == 0xD65F03C0u) break;                                          // ret
+            if ((i & 0xFE1F0000u) == 0xD61F0000u) return true;                    // br / blr
+            if ((i & 0x7E000000u) == 0x34000000u || (i & 0x7E000000u) == 0x36000000u) {   // cbz / tbz ...
+                if (rd == 0) return true;
+                todo.push_back(condTarget(i, a));
+                continue;
+            }
+            if ((i & 0xFF000010u) == 0x54000000u) {                               // b.cond
+                todo.push_back(condTarget(i, a));
+                continue;
+            }
+            if ((i & 0xFFC00000u) == 0xD5000000u) continue;                       // system, hints
+            if ((i & 0x3B000000u) == 0x18000000u) {                               // ldr (literal)
+                if (!((i >> 26) & 1) && rd == 0) break;
+                continue;
+            }
+            if ((i & 0x0A000000u) == 0x08000000u) {                               // loads and stores
+                const bool simd = (i >> 26) & 1;
+                const bool pair = (i & 0x3A000000u) == 0x28000000u;
+                const bool single = (i & 0x3A000000u) == 0x38000000u;          // ldr / str, every addressing form
+                if (!pair && !single) return true;                              // exclusives: unsure
+                if (single && (i & 0x3B200C00u) == 0x38200000u) return true;    // atomics: unsure
+                const bool load = pair ? ((i >> 22) & 1) : ((i >> 22) & 3) != 0;
+                if (rn == 0) return true;
+                if ((i & 0x3B200C00u) == 0x38200800u && rm == 0) return true;   // register offset
+                const u32 rt2 = (i >> 10) & 31;
+                if (simd) continue;
+                if (!load && (rd == 0 || (pair && rt2 == 0))) return true;
+                if (load && (rd == 0 || (pair && rt2 == 0))) break;              // written
+                continue;
+            }
+            if ((i & 0x1C000000u) == 0x10000000u) {                               // data processing, immediate
+                if ((i & 0x1F000000u) == 0x10000000u) {                           // adr / adrp
+                    if (rd == 0) break;
+                    continue;
+                }
+                if ((i & 0x1F800000u) == 0x12800000u) {                           // movn / movz / movk
+                    if (rd == 0) {
+                        if (((i >> 29) & 3) == 3) return true;
+                        break;
+                    }
+                    continue;
+                }
+                if (rn == 0) return true;
+                if ((i & 0x1F800000u) == 0x13800000u && rm == 0) return true;   // extr
+                const bool sets_flags_only = ((i & 0x1F000000u) == 0x11000000u || (i & 0x1F800000u) == 0x12000000u) &&
+                                             ((i >> 29) & 1) && rd == 31;
+                if (rd == 0 && !sets_flags_only) break;
+                continue;
+            }
+            if ((i & 0x0E000000u) == 0x0A000000u) {                               // data processing, register
+                if (rn == 0) return true;
+                const bool one_source = (i & 0x5FE00000u) == 0x5AC00000u;
+                const bool ccmp_imm = (i & 0x1FE00800u) == 0x1A400800u;
+                const bool ccmp = (i & 0x1FE00000u) == 0x1A400000u;
+                if (!one_source && !ccmp_imm && rm == 0) return true;
+                if ((i & 0x1F000000u) == 0x1B000000u && ((i >> 10) & 31) == 0) return true;   // madd ... Ra
+                if (rd == 0 && !ccmp) break;
+                continue;
+            }
+            if ((i & 0x0E000000u) == 0x0E000000u) {                               // FP / SIMD
+                if (rn == 0) return true;   // maybe from x0 (fmov, dup, ins): unsure
+                continue;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+// Calls and tail calls reachable from `code` in its own body (branches followed, at most `limit` instructions).
+std::set<u64> callsFrom(const Image& img, u64 code, size_t limit) {
+    std::set<u64> out, seen;
+    std::vector<u64> todo{code};
+    const u64 end = img.text_off + img.text_size;
+    while (!todo.empty() && seen.size() < limit) {
+        u64 a = todo.back();
+        todo.pop_back();
+        for (; a >= img.text_off && a < end && seen.insert(a).second && seen.size() < limit; a += 4) {
+            const u32 i = img.rd32(a);
+            if ((i & 0x7C000000u) == 0x14000000u) {
+                const u64 t = static_cast<u64>(static_cast<s64>(a) + signExtend(i & 0x3FFFFFFu, 26) * 4);
+                if (i & 0x80000000u) {
+                    out.insert(t);
+                    continue;
+                }
+                if (t >= code && t < code + 0x4000) todo.push_back(t);   // a branch in the function
+                else out.insert(t);                                      // a tail call
+                break;
+            }
+            if ((i & 0xFE1F0000u) == 0xD61F0000u) break;                // ret / br
+            if ((i & 0x7E000000u) == 0x34000000u || (i & 0x7E000000u) == 0x36000000u || (i & 0xFF000010u) == 0x54000000u) {
+                todo.push_back(condTarget(i, a));
+            }
+        }
+    }
+    return out;
+}
+
+// The trigger's cave: count its runs in the u32 at `state`; on the 16th, 256th, 4096th... (not while the resync
+// is running: the u32 at state + 4), save x0-x8, call the resync with the arguments `moves` sets, restore.
+std::vector<u32> resyncCaveCode(u64 cave, u64 state, u64 resync, const std::vector<u32>& moves, u32 displaced, u64 back) {
+    std::vector<u32> c;
+    std::vector<size_t> to_done;
+    auto at = [&] { return cave + c.size() * 4; };
+    auto state_addr = [&] {
+        c.push_back(adrpTo(at(), state, 9));
+        c.push_back(0x91000000u | (static_cast<u32>(state & 0xFFF) << 10) | (9 << 5) | 9);   // add x9, x9, :lo12:state
+    };
+    state_addr();
+    c.push_back(0xB9400000u | (1 << 10) | (9 << 5) | 10);    // ldr  w10, [x9, #4]
+    to_done.push_back(c.size());
+    c.push_back(0x35000000u | 10);                           // cbnz w10, done
+    c.push_back(0xB9400000u | (9 << 5) | 10);                // ldr  w10, [x9]
+    c.push_back(0x11000000u | (1 << 10) | (10 << 5) | 10);   // add  w10, w10, #1
+    c.push_back(0xB9000000u | (9 << 5) | 10);                // str  w10, [x9]
+    c.push_back(0x51000000u | (1 << 10) | (10 << 5) | 11);   // sub  w11, w10, #1
+    c.push_back(0x6A000000u | (11 << 16) | (10 << 5) | 31);  // tst  w10, w11: a power of two
+    to_done.push_back(c.size());
+    c.push_back(0x54000000u | 1);                            // b.ne done
+    c.push_back(0x7200E15Fu);                                // tst  w10, #0x11111111: of 16
+    to_done.push_back(c.size());
+    c.push_back(0x54000000u | 0);                            // b.eq done
+    c.push_back(0x71000000u | (16 << 10) | (10 << 5) | 31);  // cmp  w10, #16
+    to_done.push_back(c.size());
+    c.push_back(0x54000000u | 3);                            // b.lo done
+    c.push_back(0xA9800000u | (0x74u << 15) | (30 << 10) | (31 << 5) | 29);   // stp x29, x30, [sp, #-96]!
+    c.push_back(0x910003FDu);                                                // mov x29, sp
+    for (u32 k = 0; k < 4; ++k) {
+        c.push_back(0xA9000000u | (((16 + 16 * k) / 8) << 15) | ((2 * k + 1) << 10) | (31 << 5) | (2 * k));   // stp x2k, x2k+1
+    }
+    c.push_back(0xF9000000u | (10 << 10) | (31 << 5) | 8);  // str  x8, [sp, #80]
+    c.push_back(0x5280002Au);                                // mov  w10, #1
+    c.push_back(0xB9000000u | (1 << 10) | (9 << 5) | 10);    // str  w10, [x9, #4]: running
+    for (u32 m : moves) c.push_back(m);
+    c.push_back(branchTo(at(), resync, 0x94000000u));        // bl   resync
+    state_addr();
+    c.push_back(0xB9000000u | (1 << 10) | (9 << 5) | 31);    // str  wzr, [x9, #4]
+    for (u32 k = 0; k < 4; ++k) {
+        c.push_back(0xA9400000u | (((16 + 16 * k) / 8) << 15) | ((2 * k + 1) << 10) | (31 << 5) | (2 * k));   // ldp x2k, x2k+1
+    }
+    c.push_back(0xF9400000u | (10 << 10) | (31 << 5) | 8);  // ldr  x8, [sp, #80]
+    c.push_back(0xA8C00000u | (12u << 15) | (30 << 10) | (31 << 5) | 29);    // ldp x29, x30, [sp], #96
+    const size_t done = c.size();
+    for (size_t k : to_done) c[k] |= static_cast<u32>((done - k) & 0x7FFFF) << 5;
+    appendMoved(c, cave, displaced, back - 4, back);
+    return c;
+}
+
+}   // namespace
+
+// After the unlock hooks: the resync methods nothing calls that reach one of them, each called from a method of
+// the object it needs. Adds its cave and branch to r.ips (before EEOF) and moves `next` past it.
+bool resyncName(const std::string& name) {
+    static const char* const kVerbs[] = {"sync", "restore", "reapply", "resend", "retry", "refresh", "reconcile", "catchup"};
+    static const char* const kNot[] = {"debug", "cheat", "test", "reset", "clear", "delete", "remove", "wipe"};
+    const std::string l = lower(name);
+    if (!contains(l, "achiev") && !contains(l, "troph")) return false;
+    bool verb = false, bad = false;
+    for (const char* w : kVerbs) verb |= contains(l, w);
+    for (const char* w : kNot) bad |= contains(l, w);
+    return verb && !bad;
+}
+
+static void addResync(const Image& img, const il2cpp::Metadata& md, Result& r, u64& next, u64 cave_end, u64 ram_end, u32 nbits) {
+    std::vector<size_t> named;
+    for (size_t i = 0; i < md.methodCount(); ++i) {
+        const il2cpp::MethodDef m = md.method(i);
+        if (m.declaring_type < 0 || m.param_count > 1 || (m.flags & 0x400)) continue;
+        if (resyncName(m.name)) named.push_back(i);
+    }
+    if (named.empty()) return;
+    std::set<u64> hooked;
+    for (const auto& h : r.hooks) hooked.insert(h.address);
+    std::map<u64, u32> callers;   // bl sites per target, all of .text
+    for (u64 a = img.text_off; a + 4 <= img.text_off + img.text_size; a += 4) {
+        const u32 i = img.rd32(a);
+        if ((i & 0xFC000000u) == 0x94000000u) ++callers[static_cast<u64>(static_cast<s64>(a) + signExtend(i & 0x3FFFFFFu, 26) * 4)];
+    }
+    const u64 state = (r.bits + (nbits + 7) / 8 + 7) & ~7ull;
+    for (size_t idx : named) {
+        const il2cpp::MethodDef m = md.method(idx);
+        const il2cpp::TypeDef owner = md.type(static_cast<size_t>(m.declaring_type));
+        std::string what = owner.full() + "." + m.name + "(";
+        il2cpp::ParamDef p;
+        if (m.param_count) {
+            p = md.param(static_cast<size_t>(m.param_start));
+            what += p.name;
+        }
+        what += ")";
+        std::string reason;
+        const u64 code = unityCodeOf(img, md, m, reason);
+        if (!code) {
+            r.log.push_back("resync: left out " + what + ": " + reason);
+            continue;
+        }
+        if (callers.count(code)) {
+            r.log.push_back("resync: " + what + " is called by the game (" + std::to_string(callers[code]) + " site(s)): it runs already");
+            continue;
+        }
+        // It must reach an unlock hook, in its body or one call down.
+        bool reaches = false;
+        for (u64 t : callsFrom(img, code, 4096)) {
+            if (hooked.count(t)) reaches = true;
+            for (u64 u : reaches ? std::set<u64>() : callsFrom(img, t, 1024)) reaches |= hooked.count(u) > 0;
+            if (reaches) break;
+        }
+        if (!reaches) {
+            r.log.push_back("resync: left out " + what + ": doesn't reach an unlock hook");
+            continue;
+        }
+        const bool is_static = m.flags & 0x10;
+        const bool uses_this = !is_static && readsX0(img, code);
+        // The trigger's type: the parameter's (its x0 is the argument), else the method's own (its x0 is `this`).
+        s32 trigger_type = -1;
+        if (m.param_count) {
+            if (uses_this) {
+                r.log.push_back("resync: left out " + what + ": needs both its object and its argument");
+                continue;
+            }
+            for (size_t t = 0; t < md.typeCount() && trigger_type < 0; ++t) {
+                if (md.type(t).byval_type == p.type) trigger_type = static_cast<s32>(t);
+            }
+            if (trigger_type < 0) {
+                r.log.push_back("resync: left out " + what + ": its parameter isn't a class of the game");
+                continue;
+            }
+        } else {
+            trigger_type = m.declaring_type;
+        }
+        const il2cpp::TypeDef tt = md.type(static_cast<size_t>(trigger_type));
+        u64 trigger = 0;
+        u32 best_calls = 0;
+        std::string trigger_name;
+        for (u32 k = 0; k < tt.method_count; ++k) {
+            const il2cpp::MethodDef c = md.method(static_cast<size_t>(tt.method_start) + k);
+            if ((c.flags & 0x10) || (c.flags & 0x400) || c.name.empty() || c.name[0] == '.' || c.name[0] == '<' ||
+                c.name == "Finalize") {
+                continue;
+            }
+            std::string why2;
+            const u64 at = unityCodeOf(img, md, c, why2);
+            if (!at || at == code || hooked.count(at) || !movable(img.rd32(at))) continue;
+            const auto it = callers.find(at);
+            const u32 n = it == callers.end() ? 0 : it->second;
+            if (n >= 2 && n > best_calls) {
+                best_calls = n;
+                trigger = at;
+                trigger_name = tt.full() + "." + c.name;
+            }
+        }
+        if (!trigger) {
+            r.log.push_back("resync: left out " + what + ": no method of " + tt.full() + " runs often enough to call it from");
+            continue;
+        }
+        if (state + 8 > ram_end) {
+            r.log.push_back("resync: left out " + what + ": no room after the bits for its run counter");
+            return;
+        }
+        // Arguments: static (arg, MethodInfo); instance (this, arg, MethodInfo).
+        std::vector<u32> moves;
+        if (m.param_count && is_static) {
+            moves = {0xAA1F03E1u};                              // x0 = the object; x1 = 0
+        } else if (m.param_count) {
+            moves = {0xAA0003E1u, 0xAA1F03E0u, 0xAA1F03E2u};    // x1 = the object; x0 = 0 (unused); x2 = 0
+        } else if (is_static) {
+            moves = {0xAA1F03E0u};                              // x0 = 0
+        } else {
+            moves = {0xAA1F03E1u};                              // x0 = this; x1 = 0
+        }
+        const u64 cave = next;
+        const std::vector<u32> cc = resyncCaveCode(cave, state, code, moves, img.rd32(trigger), trigger + 4);
+        if (cave + cc.size() * 4 > cave_end) {
+            r.log.push_back("resync: left out " + what + ": no room after .text");
+            return;
+        }
+        std::vector<u8> bytes, branch;
+        for (u32 w : cc) put32(bytes, w);
+        ipsRecord(r.ips, cave, bytes);
+        put32(branch, 0x14000000u | (static_cast<u32>((static_cast<s64>(cave) - static_cast<s64>(trigger)) / 4) & 0x3FFFFFFu));
+        ipsRecord(r.ips, trigger, branch);
+        next = (cave + cc.size() * 4 + 15) & ~15ull;
+        r.resync = what + " at " + hexOf(code) + ", from " + trigger_name + " at " + hexOf(trigger);
+        r.log.push_back("resync: " + what + " at " + hexOf(code) + ": nothing calls it on Switch and it reaches an unlock hook; "
+                        "called from " + trigger_name + " at " + hexOf(trigger) + " (" + std::to_string(best_calls) +
+                        " callers) on its 16th, 256th, 4096th... run; run counter at main+" + hexOf(state));
+        return;   // one is enough
+    }
+}
+
 Result make(const std::string& main_nso, const std::vector<u8>& metadata, const std::vector<std::string>& string_ids) {
     Result r;
     Image img;
@@ -1681,6 +2004,7 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
         ipsRecord(r.ips, t.address, branch);
         r.hooks.push_back(t);
     }
+    if (!metadata.empty() && md.methodCount()) addResync(img, md, r, next, cave_end, ram_end, nbits);
     const char eof[] = "EEOF";
     r.ips.insert(r.ips.end(), eof, eof + 4);
 
@@ -1995,7 +2319,11 @@ static u64 unityMethodCode(const Image& img, const il2cpp::Metadata& md, const s
         reason = std::to_string(found.size()) + " methods match (add /N, N = its parameter count)";
         return 0;
     }
-    const il2cpp::MethodDef& m = found[0];
+    return unityCodeOf(img, md, found[0], reason);
+}
+
+// A method's code, from its row in its image's method pointer table (or the old global table).
+static u64 unityCodeOf(const Image& img, const il2cpp::Metadata& md, const il2cpp::MethodDef& m, std::string& reason) {
     Module mod;
     u64 slot;
     if (md.methodIndexUsable()) {
@@ -2029,6 +2357,8 @@ static u64 unityMethodCode(const Image& img, const il2cpp::Metadata& md, const s
     }
     return addr;
 }
+
+static std::map<u64, std::string> managedMethodNames(const Image& img);
 
 Result makeEvents(const std::string& main_nso, const std::vector<EventSpec>& events, const std::vector<u8>& metadata) {
     Result r;
@@ -2069,6 +2399,8 @@ Result makeEvents(const std::string& main_nso, const std::vector<EventSpec>& eve
 
     std::vector<Target> targets;
     std::vector<u32> bit_of;
+    std::multimap<std::string, u64> named;   // native symbols and C# port methods, by full name
+    bool named_ready = false;
     for (size_t i = 0; i < events.size(); ++i) {
         const EventSpec& e = events[i];
         u64 code = 0;
@@ -2114,7 +2446,38 @@ Result makeEvents(const std::string& main_nso, const std::vector<EventSpec>& eve
             continue;
         }
         if (!code) {
-            r.log.push_back("  " + e.id + ": " + e.function + " isn't a GameMaker script, an Unreal function or an offset in main");
+            // The names recording shows for native games and C# ports: native symbols (Scope::Name, demangled)
+            // and the C# runtime's method names. Read once, when a line needs them.
+            if (!named_ready) {
+                named_ready = true;
+                for (u64 o = img.dynsym; img.dynsym_size && o + 24 <= img.dynsym + img.dynsym_size; o += 24) {
+                    const u32 nm = img.rd32(o);
+                    const u8 info = img.mem.size() > o + 4 ? img.mem[o + 4] : 0;
+                    const u64 value = img.rd64(o + 8);
+                    if ((info & 0xF) != 2 || value <= img.text_off || value >= text_end || nm >= img.dynstr_size) continue;
+                    NativeName n;
+                    if (demangleFirst(cstrAt(img, img.dynstr + nm, 512), n)) {
+                        named.emplace(n.scope.empty() ? n.name : n.scope + "::" + n.name, value);
+                    }
+                }
+                for (const auto& m : managedMethodNames(img)) named.emplace(m.second, m.first);
+            }
+            std::vector<u64> found;
+            for (auto it = named.lower_bound(e.function); it != named.end() && it->first == e.function; ++it) {
+                if (std::find(found.begin(), found.end(), it->second) == found.end()) found.push_back(it->second);
+            }
+            if (found.size() == 1) {
+                code = found[0];
+                how = "named function";
+            } else if (found.size() > 1) {
+                r.log.push_back("  " + e.id + ": " + std::to_string(found.size()) + " functions are named " + e.function +
+                                " (give its offset: main+0x...)");
+                continue;
+            }
+        }
+        if (!code) {
+            r.log.push_back("  " + e.id + ": " + e.function +
+                            " isn't a GameMaker script, an Unreal, Unity, C# or native function name, or an offset in main");
             continue;
         }
         r.log.push_back("  " + e.id + ": " + e.function + " at " + hexOf(code) + " (" + how + ")");
@@ -2258,8 +2621,6 @@ bool libraryScope(const std::string& scope) {
 }
 
 // Unity / Unreal recording: methods and UFUNCTIONs named like events, best first, one u8 counter each.
-static std::map<u64, std::string> managedMethodNames(const Image& img);
-
 // A name whose function returns something, or that the runtime calls by itself: never spare room.
 bool unsafeToEmpty(const std::string& method) {
     const std::string l = lower(method);
@@ -3747,7 +4108,13 @@ bool writeFiles(const Result& r, const std::string& dir, const std::string& titl
     if (r.by_name) readme += "\n(the hash of the last name seen is at " + hexOf(r.counter + 4) + ": a name not in the list sets no bit)";
     readme += "\n";
     readme += "in main's free memory; TrophyNX's live module reads the bit and unlocks the achievement.\n";
-    readme += "Only unlocks from now on are seen, not the ones earned before the patch.\n\n";
+    if (r.resync.empty()) {
+        readme += "Only unlocks from now on are seen, not the ones earned before the patch.\n\n";
+    } else {
+        readme += "Achievements earned before the patch: the game's own resync, which the Switch version never calls,\n"
+                  "is called by the patch once the save has loaded, and resends them through the same calls:\n  " +
+                  r.resync + "\n\n";
+    }
     readme += "Install: copy the atmosphere and switch folders of this folder to the root of the SD card,\n";
     readme += "make sure Atmosphere's cheats are on (TrophyNX reads memory through them), restart the game.\n";
     readme += "Uninstall: delete sdmc:/atmosphere/exefs_patches/TrophyScout_" + title_id + "\n";

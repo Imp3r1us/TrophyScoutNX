@@ -11,6 +11,9 @@
 010026300BA4A000|nolist|app|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
 010026300BA4A000|list|app|hook: 46 names (string object)|0xC8EC40 w0
 010026300BA4A000|nolist|record|hook: 8 functions|AddSecretBag,finish...
+01002E700C366000|nolist|app|hook: 18 Geometric.Achievements.AchievementType|0x1795810 w1 0x1944200 w1 0x1944370 w1 0x1944410 w1
+01002E700C366000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+01002E700C366000|nolist|record|hook: 463 functions|AudioSunBoss.SunliftBullet_OnSunBossDefeated,Gameplay.Bosses.Cloak.WaterThruster.OnPickup...
 0100307018934000|nolist|app|none|the game unlocks by name, but no names are known: add its PC list (tools/fetch_steam.py)
 0100307018934000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
 0100307018934000|list|app|hook: 13 names (System.String)|0x1B41300 w1

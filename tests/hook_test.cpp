@@ -262,6 +262,11 @@ int runHookTests() {
         HCHECK(hook::unsafeToEmpty("CheckFlagAcquired") && hook::unsafeToEmpty(".cctor") && hook::unsafeToEmpty("OnRenderImage") &&
                hook::unsafeToEmpty("Internal_GetNodeDataFromManaged") && hook::unsafeToEmpty("ToString") &&
                !hook::unsafeToEmpty("LogPlayerFields"));
+        HCHECK(hook::resyncName("SyncAchievementUnlockState") && hook::resyncName("RetryAllAchievements") &&
+               hook::resyncName("RestoreTrophies"));
+        HCHECK(!hook::resyncName("ResetAchievements") && !hook::resyncName("DebugSyncAchievements") &&
+               !hook::resyncName("UnlockAchievement") && !hook::resyncName("CacheAchievements") &&
+               !hook::resyncName("SyncSettings"));
     }
 
     std::printf(g_fail ? "hook: %d FAILURE(S)\n" : "hook: all checks passed\n", g_fail);

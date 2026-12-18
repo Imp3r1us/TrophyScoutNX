@@ -406,8 +406,8 @@ ResultTab buildHookTab(const hook::Result* r, const std::string& why, const std:
         L.push_back("Unlock hooks are made for Unity il2cpp and Unreal Engine games whose achievements");
         L.push_back("are an enum or a name passed to a method that unlocks (Cocoon: TriggerAchievementUnlock,");
         L.push_back("DQ I & II: RequestUnlockAchievement, Hollow Knight: AwardAchievement(\"KEY\")).");
-        L.push_back("GameMaker games: a recording hook (to find the events), or hooks on the events listed");
-        L.push_back("in switch/TrophyScout/events/<TID>.txt (id | gml function), then analyze again.");
+        L.push_back("Other games: a recording hook (to find the events) when the game has function names, then");
+        L.push_back("hooks on the events listed in switch/TrophyScout/events/<TID>.txt (id | function).");
         if (r) {
             L.push_back("");
             L.push_back("What was looked at:");
@@ -421,7 +421,9 @@ ResultTab buildHookTab(const hook::Result* r, const std::string& why, const std:
     checks();
     if (r->record) {
         L.push_back("");
-        L.push_back(fmt("RECORDING: %zu GameMaker events and scripts each count their runs.", r->hooks.size()));
+        L.push_back(fmt("RECORDING: %zu %s each count their runs.", r->hooks.size(),
+                        r->enum_name.rfind("GameMaker", 0) == 0 ? "GameMaker events and scripts"
+                                                                 : "functions named like events"));
         L.push_back("It unlocks nothing and leaves TrophyNX's list alone: it's to find the right events.");
         L.push_back("");
         L.push_back("1. Install (Y twice), restart the game, go just before the moment.");
@@ -429,6 +431,8 @@ ResultTab buildHookTab(const hook::Result* r, const std::string& why, const std:
         L.push_back("3. Back in the game, do nothing for a few seconds, then - again (what always runs).");
         L.push_back("4. Do the action (pet the cat...), then - again: the events that ran only then are listed.");
         L.push_back("Repeat 3-4 for each achievement. Uninstall when done (Y twice).");
+        L.push_back("Then write switch/TrophyScout/events/<TID>.txt, one line per achievement:");
+        L.push_back("  ACH_ID | function name as listed  (or main+0x... ), and analyze again.");
         L.push_back("");
         addWrapped(L, "Package (README + same files, for a PC): " + package_dir, 0);
         L.push_back("");
@@ -441,6 +445,7 @@ ResultTab buildHookTab(const hook::Result* r, const std::string& why, const std:
         addWrapped(L, fmt("Hooks    : %s at main+%llX, value in w%u", h.method.c_str(),
                           static_cast<unsigned long long>(h.address), h.arg_register), 11);
     }
+    if (!r->resync.empty()) addWrapped(L, "Resync   : " + r->resync + " (resends what you already earned)", 11);
     L.push_back(fmt("Memory   : bits at main+%llX, call counter (u32) at main+%llX",
                     static_cast<unsigned long long>(r->bits), static_cast<unsigned long long>(r->counter)));
     if (r->by_name && r->bits >= r->counter + 8) {

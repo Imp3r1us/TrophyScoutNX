@@ -232,6 +232,14 @@ interval before it, fewest runs first:
 
 Then put the event that matches in the events file (`ACH_CAT | gml_...`) and analyze again for the real hook.
 
+**Achievements earned before the hook (0.15.16).** A hook sees unlocks from the moment it runs. On PC, many
+games resend every earned achievement when the save loads (that is why Goldberg shows old ones); some Switch
+ports keep that method but never call it (Cocoon: `StartupSequence.SyncAchievementUnlockState`). For Unity
+games the hook then calls it itself, from a method that runs once the save is there (its 16th, 256th, 4096th...
+run), and what it resends goes through the hooks like a new unlock. The Hook tab shows it on a `Resync` line.
+When the game has no such method, or no hook at the time the achievement was earned, old achievements stay
+locked: earn them again, or use a save-based list.
+
 **Checking that it works, on the console.** Start the game, press HOME, open TrophyScout from the album
 and press **-** on the game list. Through Atmosphère's cheat service (`dmnt:cht`) it reads the running
 game's memory and shows whether the patch is applied (each hooked method's first instruction), how many

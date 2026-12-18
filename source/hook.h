@@ -62,6 +62,7 @@ struct Result {
     u64 counter = 0;                    // main offset of a u32 call counter (how often a hooked method ran)
     u64 bits = 0;                       // main offset of the bit array: value v -> byte bits + v/8, bit v%8
     std::vector<u8> ips;                // IPS32 patch
+    std::string resync;                 // the game's own resync of earned achievements, called by the hook ("" none)
 };
 
 // main_nso: main as an NSO file (work/<id>/main_copy.nso). metadata: global-metadata.dat. string_ids: the
@@ -154,6 +155,10 @@ bool libraryScope(const std::string& scope);      // third-party library code (F
 bool queryName(const std::string& name);          // asks rather than does (IsUnlocked, GetAchievement)
 bool spareWord(const std::string& name);          // Debug / Cheat / Test / Dbg as a whole word
 bool unsafeToEmpty(const std::string& method);    // returns something or the runtime calls it: never a bare ret
+
+// The name of a method that resends the achievements already earned (SyncAchievementUnlockState,
+// RetryAllAchievements); not debug, cheat or reset ones.
+bool resyncName(const std::string& name);
 
 struct NativeName {
     std::string scope, name;
