@@ -151,6 +151,7 @@ bool Metadata::loadV35(std::string& why) {
         // (method, property, field, event, nested, vtable, interfaces, interface offsets), bitfield, token.
         u32 at = 8;
         td_byval_ = at;
+        td_parent_ = at + 2 * T;
         at += 3 * T + w_gc + 4;
         td_field_start_ = at;
         at += w_field_;
@@ -281,6 +282,7 @@ bool Metadata::load(std::vector<u8> bytes, std::string& why) {
     }
     td_rec_ = lay->rec;
     td_byval_ = lay->byval;
+    td_parent_ = lay->byval + (version_ >= 27 ? 8 : 12);   // v27: declaring, parent; v24: byref, declaring, parent
     td_field_start_ = lay->field_start;
     td_field_count_ = lay->field_count;
     td_method_start_ = lay->method_start;
@@ -352,6 +354,7 @@ TypeDef Metadata::type(size_t i) const {
     t.name = str(rd32(r));
     t.ns = str(rd32(r + 4));
     t.byval_type = rdIndex(r + td_byval_, w_type_);
+    if (td_parent_) t.parent_type = rdIndex(r + td_parent_, w_type_);
     t.field_start = rdIndex(r + td_field_start_, w_field_);
     t.field_count = rd16(r + td_field_count_);
     t.method_start = rdIndex(r + td_method_start_, w_method_);

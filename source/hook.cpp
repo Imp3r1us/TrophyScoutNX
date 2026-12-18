@@ -1077,7 +1077,7 @@ static RamPlan planRam(u64 bss_end, u64 mapped, bool by_name, u64 nbits) {
 }
 
 std::vector<u32> stringCaveCode(u64 cave, u64 counter, u64 bits, u32 a, const std::vector<u32>& table, u32 displaced,
-                                u64 back) {
+                                u64 back, s32 field, s32 require_true) {
     std::vector<u32> c;
     const s64 page = static_cast<s64>((counter & ~0xFFFull) - (cave & ~0xFFFull)) >> 12;
     const u32 immlo = static_cast<u32>(page) & 3, immhi = (static_cast<u32>(page) >> 2) & 0x7FFFF;
@@ -1089,9 +1089,25 @@ std::vector<u32> stringCaveCode(u64 cave, u64 counter, u64 bits, u32 a, const st
     c.push_back(0xB9400000u | (9 << 5) | 10);                                            // ldr  w10, [x9]
     c.push_back(0x11000400u | (10 << 5) | 10);                                           // add  w10, w10, #1
     c.push_back(0xB9000000u | (9 << 5) | 10);                                            // str  w10, [x9]
+    s64 cbz_object = -1, too_long = -1, cbz_false = -1;
+    if (require_true >= 0) {   // OnAcquired(bool): only when it's true
+        cbz_false = at();
+        c.push_back(0x34000000u | static_cast<u32>(require_true));                       // cbz  wR, done
+    }
+    if (field >= 0) {   // an object: its id string from the field (x16 is free at a function's entry)
+        cbz_object = at();
+        c.push_back(0);                                                                  // cbz  xA, done
+        c.push_back(0xF9400000u | ((static_cast<u32>(field) / 8) << 10) | (a << 5) | 16); // ldr  x16, [xA, #field]
+        a = 16;
+    }
     const s64 cbz_null = at();
     c.push_back(0);                                                                      // cbz  xA, done
     c.push_back(0xB9400000u | (4 << 10) | (a << 5) | 10);                                // ldr  w10, [xA, #0x10]
+    if (field >= 0) {   // not a string after all: no endless loop
+        c.push_back(0x71000000u | (256 << 10) | (10 << 5) | 31);                         // cmp  w10, #256
+        too_long = at();
+        c.push_back(0);                                                                  // b.hi done
+    }
     c.push_back(0x91000000u | (0x14 << 10) | (a << 5) | 11);                             // add  x11, xA, #0x14
     c.push_back(0x52800000u | (0x9DC5 << 5) | 12);                                      // mov  w12, #0x9dc5
     c.push_back(0x72A00000u | (0x811C << 5) | 12);                                      // movk w12, #0x811c, lsl #16
@@ -1129,6 +1145,9 @@ std::vector<u32> stringCaveCode(u64 cave, u64 counter, u64 bits, u32 a, const st
     c.push_back(0x39000000u | (bits_off << 10) | (9 << 5) | 14);                         // strb w14, [x9, #8]
     const s64 done = at();
     c[static_cast<size_t>(cbz_null)] = 0xB4000000u | imm19(done - cbz_null) | a;
+    if (cbz_object >= 0) c[static_cast<size_t>(cbz_object)] = 0xB4000000u | imm19(done - cbz_object) | (c[static_cast<size_t>(cbz_object) + 1] >> 5 & 31);
+    if (too_long >= 0) c[static_cast<size_t>(too_long)] = 0x54000008u | imm19(done - too_long);
+    if (cbz_false >= 0) c[static_cast<size_t>(cbz_false)] |= imm19(done - cbz_false);
     c[static_cast<size_t>(bhs)] = 0x54000002u | imm19(done - bhs);
     appendMoved(c, cave, displaced, back - 4, back);                                 // the moved instruction, b back
     if (c.size() % 2) c.push_back(0xD503201Fu);                                          // nop: table 8-aligned
@@ -1323,6 +1342,103 @@ std::vector<u32> resyncCaveCode(u64 cave, u64 state, u64 resync, const std::vect
 
 }   // namespace
 
+// Room for hook code in a Unity debug method nothing calls (defined with the recording code): the largest region.
+static bool spareRoom(const Image& img, const std::vector<u8>& metadata, u64 need, u64& lo, u64& hi, u64& dead,
+                      std::vector<std::string>& log);
+
+// Emptied achievement classes: on Switch a port often swaps its achievement class for a "No" / "Null" / "Dummy" one
+// whose overrides are all a bare ret (Ultimate Chicken Horse: NoAchievementChecker : AchievementChecker). The base
+// class still has the real checks: each empty override becomes a branch to the base's method of the same name, and
+// what they end in (the hooked sink, SetAchievement) does the rest. Only for a class that derives from the base
+// (its parent in the metadata), with at least 3 empty methods that have a real base version and few with code.
+static void addReenable(const Image& img, const il2cpp::Metadata& md, Result& r) {
+    std::set<u64> hooked;
+    for (const auto& h : r.hooks) hooked.insert(h.address);
+    std::map<s32, size_t> type_of;   // type table index -> type definition
+    for (size_t t = 0; t < md.typeCount(); ++t) type_of.emplace(md.type(t).byval_type, t);
+    for (size_t t = 0; t < md.typeCount(); ++t) {
+        const il2cpp::TypeDef n = md.type(t);
+        const std::string ln = lower(n.name);
+        if (!contains(ln, "achiev") && !contains(ln, "troph")) continue;
+        const auto up = type_of.find(n.parent_type);
+        if (up == type_of.end()) continue;
+        for (size_t bt : {up->second}) {
+            const il2cpp::TypeDef b = md.type(bt);
+            std::vector<std::pair<u64, u64>> moves;   // empty override -> base code
+            std::vector<std::string> names;
+            size_t empty = 0, real = 0;
+            for (u32 k = 0; k < n.method_count; ++k) {
+                const il2cpp::MethodDef m = md.method(static_cast<size_t>(n.method_start) + k);
+                if (m.name.empty() || m.name[0] == '.' || m.name[0] == '<' || (m.flags & 0x10)) continue;
+                std::string why;
+                const u64 at = unityCodeOf(img, md, m, why);
+                if (!at) continue;
+                if (img.rd32(at) != 0xD65F03C0u) {   // not empty: the class isn't only a stub
+                    real += 1;
+                    continue;
+                }
+                ++empty;
+                if (hooked.count(at)) continue;      // the sink: hooked
+                for (u32 j = 0; j < b.method_count; ++j) {
+                    const il2cpp::MethodDef bm = md.method(static_cast<size_t>(b.method_start) + j);
+                    if (bm.name != m.name || bm.param_count != m.param_count || (bm.flags & 0x400)) continue;
+                    const u64 to = unityCodeOf(img, md, bm, why);
+                    if (!to || img.rd32(to) == 0xD65F03C0u) continue;
+                    moves.push_back({at, to});
+                    names.push_back(m.name);
+                    break;
+                }
+            }
+            // A bare ret is often one body the linker shares between many empty functions: only an entry that one
+            // method table slot points to and no bl reaches is this method's alone.
+            if (!moves.empty()) {
+                std::map<u64, u32> refs;
+                for (const auto& mv : moves) refs[mv.first] = 0;
+                for (const auto& x : img.relative) {
+                    const auto it = refs.find(x.second);
+                    if (it != refs.end()) ++it->second;
+                }
+                for (u64 a = img.text_off; a + 4 <= img.text_off + img.text_size; a += 4) {
+                    const u32 i = img.rd32(a);
+                    if ((i & 0xFC000000u) != 0x94000000u && (i & 0xFC000000u) != 0x14000000u) continue;
+                    const auto it = refs.find(static_cast<u64>(static_cast<s64>(a) + signExtend(i & 0x3FFFFFFu, 26) * 4));
+                    if (it != refs.end()) it->second += 2;
+                }
+                size_t kept = 0;
+                for (size_t k = 0; k < moves.size(); ++k) {
+                    if (refs[moves[k].first] > 1) continue;   // shared
+                    moves[kept] = moves[k];
+                    names[kept++] = names[k];
+                }
+                if (kept < moves.size()) {
+                    r.log.push_back("re-enable: " + n.full() + ": " + std::to_string(moves.size() - kept) +
+                                    " empty method(s) share their code with others, left alone");
+                }
+                moves.resize(kept);
+                names.resize(kept);
+            }
+            if (moves.size() < 3 || real > empty / 4) {
+                if (!moves.empty()) {
+                    r.log.push_back("re-enable: " + n.full() + " left alone (" + std::to_string(moves.size()) + " empty override(s), " +
+                                    std::to_string(real) + " with code)");
+                }
+                continue;
+            }
+            std::string list;
+            for (size_t k = 0; k < moves.size(); ++k) {
+                std::vector<u8> branch;
+                put32(branch, branchTo(moves[k].first, moves[k].second, 0x14000000u));
+                ipsRecord(r.ips, moves[k].first, branch);
+                if (k < 6) list += (k ? ", " : "") + names[k];
+            }
+            r.reenabled += (r.reenabled.empty() ? "" : "; ") + n.full() + " -> " + b.full() + " (" + std::to_string(moves.size()) + " methods)";
+            r.log.push_back("re-enable: " + n.full() + " is an emptied " + b.full() + ": its " + std::to_string(moves.size()) +
+                            " empty methods run the base's code again (" + list + (moves.size() > 6 ? ", ..." : "") + ")");
+            break;
+        }
+    }
+}
+
 // After the unlock hooks: the resync methods nothing calls that reach one of them, each called from a method of
 // the object it needs. Adds its cave and branch to r.ips (before EEOF) and moves `next` past it.
 bool resyncName(const std::string& name) {
@@ -1480,8 +1596,9 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
                     " relocations, .text ends " + hexOf(img.text_off + img.text_size) + ", .bss ends " + hexOf(img.end));
 
     // Free space: code after .text (up to .rodata), the counter + bit array after .bss (up to the page end).
-    const u64 cave_start = (img.text_off + img.text_size + 15) & ~15ull;
-    const u64 cave_end = img.ro_off;
+    u64 cave_start = (img.text_off + img.text_size + 15) & ~15ull;
+    u64 cave_end = img.ro_off;
+    u64 spare_entry = 0;   // a debug function giving its bytes to the hook code (its entry becomes a ret), 0 none
     const u64 ram_end = img.mapped;
 
     struct Candidate {
@@ -1824,21 +1941,160 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
         }
     }
 
+    // 1b. Methods taking an achievement object whose id is a string field (TKoU's UnlockAchievement(AchievementData),
+    //     DAVE THE DIVER), or such an object's own Unlock(): the field from its getter (get_Id: ldr x0, [x0, #off]).
+    //     Taken over an enum whose methods don't say unlock / award / grant (DAVE's event-trigger enum).
+    std::vector<Candidate> by_object;
+    {
+        std::map<s32, size_t> type_of;
+        s32 bool_type = -2;
+        for (size_t t = 0; t < md.typeCount(); ++t) {
+            const il2cpp::TypeDef td = md.type(t);
+            type_of.emplace(td.byval_type, t);
+            if (td.name == "Boolean" && td.ns == "System") bool_type = td.byval_type;
+        }
+        std::map<size_t, s32> field_of;   // type -> id field offset (-1: none)
+        auto idField = [&](size_t t) -> s32 {
+            const auto it = field_of.find(t);
+            if (it != field_of.end()) return it->second;
+            static const char* const kIdNames[] = {"get_Id", "get_ID", "get_ApiName", "get_ApiId", "get_AchievementId",
+                                                   "get_AchievementID", "get_SteamId", "get_SteamID", "get_Key",
+                                                   "get_PlatformId", "get_Identifier", "get_InternalName"};
+            const size_t kNamed = sizeof(kIdNames) / sizeof(kIdNames[0]);
+            s32 best_off = -1;
+            size_t best_rank = 99;
+            // The type, then its base classes (Nine Sols: AchievementData : GameFlagDescriptable : GameFlagBase).
+            std::vector<size_t> chain{t};
+            for (int g = 0; g < 6; ++g) {
+                const auto up = type_of.find(md.type(chain.back()).parent_type);
+                if (up == type_of.end() || md.type(up->second).ns == "UnityEngine" || md.type(up->second).ns == "System") break;
+                chain.push_back(up->second);
+            }
+            for (size_t tt : chain) {
+            const il2cpp::TypeDef td = md.type(tt);
+            for (u32 k = 0; k < td.method_count; ++k) {
+                const il2cpp::MethodDef g = md.method(static_cast<size_t>(td.method_start) + k);
+                if (g.param_count || (g.flags & 0x10)) continue;
+                for (size_t n = 0; n <= kNamed; ++n) {
+                    const bool named = n < kNamed && g.name == kIdNames[n];
+                    const bool ends_id = n == kNamed && g.name.rfind("get_", 0) == 0 && g.name.size() > 6 &&
+                                         (endsWith(g.name, "Id") || endsWith(g.name, "ID"));   // get_GetSaveID: last
+                    if (!(named || ends_id) || n >= best_rank) continue;
+                    std::string why;
+                    const u64 at = codeOf(g, why);
+                    if (!at) continue;
+                    const u32 ld = img.rd32(at);
+                    if ((ld & 0xFFC003FFu) != 0xF9400000u || img.rd32(at + 4) != 0xD65F03C0u) continue;   // ldr x0, [x0, #off]; ret
+                    best_off = static_cast<s32>(((ld >> 10) & 0xFFF) * 8);
+                    best_rank = n;
+                }
+            }
+            }
+            field_of[t] = best_off;
+            return best_off;
+        };
+        for (size_t i = 0; i < md.methodCount(); ++i) {
+            const il2cpp::MethodDef m = md.method(i);
+            if (m.declaring_type < 0 || (m.flags & 0x400)) continue;
+            const il2cpp::TypeDef owner = md.type(static_cast<size_t>(m.declaring_type));
+            std::string reason;
+            const bool acquired = contains(lower(m.name), "acquire");   // OnAcquired(bool): a flag-change handler
+            if (!analyzer::achievementWord(lower(owner.full() + "." + m.name)) ||
+                (!unlockingName(m.name, owner.full(), reason) && !acquired)) {
+                continue;
+            }
+            s32 field = -1, require = -1;
+            u32 reg = 0;
+            std::string obj;
+            const il2cpp::ParamDef p0 = m.param_count ? md.param(static_cast<size_t>(m.param_start)) : il2cpp::ParamDef();
+            const auto p0t = m.param_count ? type_of.find(p0.type) : type_of.end();
+            if (p0t != type_of.end() && analyzer::achievementWord(lower(md.type(p0t->second).name))) {
+                field = idField(p0t->second);
+                reg = (m.flags & 0x10) ? 0 : 1;
+                obj = p0.name;
+            } else if (!(m.flags & 0x10) && analyzer::achievementWord(lower(owner.name)) &&
+                       (m.param_count == 0 || (m.param_count == 1 && p0.type == bool_type))) {
+                field = idField(static_cast<size_t>(m.declaring_type));   // the object's own Unlock() / OnAcquired(bool)
+                obj = "this";
+                if (m.param_count == 1) require = 1;
+            }
+            if (field < 0) continue;
+            Candidate c;
+            c.t.method = owner.full() + "." + m.name + "(" + obj + ")";
+            const u64 addr = codeOf(m, reason);
+            if (!addr) {
+                r.log.push_back("  left out " + c.t.method + ": " + reason);
+                continue;
+            }
+            c.t.address = addr;
+            c.t.arg_register = reg;
+            c.t.id_field = field;
+            c.t.require_true = require;
+            c.t.first_instruction = img.rd32(addr);
+            c.rank = rankOf(m.name, owner.full());
+            r.log.push_back("  candidate " + c.t.method + " at " + hexOf(addr) + " (achievement object, id string at +" +
+                            hexOf(static_cast<u64>(field)) + ")");
+            by_object.push_back(c);
+        }
+        bool strong = false;
+        for (const auto& b : best) {
+            const std::string l = lower(b.t.method);
+            strong |= contains(l, "unlock") || contains(l, "award") || contains(l, "grant");
+        }
+        if (!by_object.empty() && (best.empty() || !strong)) {
+            if (!best.empty()) r.log.push_back("the enum's methods don't unlock by name: the achievement objects' ids instead");
+            best = by_object;
+            best_members.clear();
+            best_enum.clear();
+            for (const auto& s : string_ids) {
+                if (!s.empty() && s.size() < 256 && std::find(ids.begin(), ids.end(), s) == ids.end()) ids.push_back(s);
+            }
+            if (ids.empty()) {
+                r.why = "the game unlocks achievement objects by their id, but no ids are known: add its PC list (tools/fetch_steam.py)";
+                return r;
+            }
+            r.log.push_back("string ids: " + std::to_string(ids.size()) + " known names (PC list and ids found in the game)");
+        }
+    }
+
     // 2. Otherwise methods taking the achievement's name (System.String): UnlockAchievement("ACH_X"), as PC ports do.
     if (best.empty()) {
         s32 string_type = -1;
-        for (size_t t = 0; t < md.typeCount() && string_type < 0; ++t) {
+        std::map<s32, size_t> type_of;
+        for (size_t t = 0; t < md.typeCount(); ++t) {
             const il2cpp::TypeDef td = md.type(t);
+            type_of.emplace(td.byval_type, t);
             if (td.name == "String" && td.ns == "System") string_type = td.byval_type;
         }
+        // A parameter in one x register for sure: a class (not a struct, enum, float or generic instance).
+        auto oneRegister = [&](s32 type) {
+            const auto it = type_of.find(type);
+            if (it == type_of.end()) return false;
+            const il2cpp::TypeDef td = md.type(it->second);
+            const auto up = type_of.find(td.parent_type);
+            if (up == type_of.end()) return td.ns == "System" && td.name == "Object";
+            const il2cpp::TypeDef p = md.type(up->second);
+            return !(p.ns == "System" && (p.name == "ValueType" || p.name == "Enum"));
+        };
         for (size_t i = 0; i < md.methodCount() && string_type >= 0; ++i) {
             const il2cpp::MethodDef m = md.method(i);
-            if (m.param_count < 1 || md.param(static_cast<size_t>(m.param_start)).type != string_type) continue;
+            // The id: the string parameter named like one (SetAchievement(saveData, achievement)), else the first.
+            // Only while every earlier parameter takes one x register (a class): then the string is in x(j+1).
+            int k = -1;
+            for (u16 j = 0; j < m.param_count && j < 7; ++j) {
+                const il2cpp::ParamDef pj = md.param(static_cast<size_t>(m.param_start) + j);
+                if (pj.type == string_type &&
+                    (k < 0 || (idLikeParam(pj.name) && !idLikeParam(md.param(static_cast<size_t>(m.param_start + k)).name)))) {
+                    k = j;
+                }
+                if (pj.type != string_type && !oneRegister(pj.type)) break;
+            }
+            if (k < 0) continue;
             const il2cpp::TypeDef owner = md.type(static_cast<size_t>(m.declaring_type));
             const std::string where = lower(owner.full() + "." + m.name);
             if (!analyzer::achievementWord(where)) continue;
             Candidate c;
-            c.t.method = owner.full() + "." + m.name + "(" + md.param(static_cast<size_t>(m.param_start)).name + ")";
+            c.t.method = owner.full() + "." + m.name + "(" + md.param(static_cast<size_t>(m.param_start + k)).name + ")";
             std::string reason;
             if (!unlockingName(m.name, owner.full(), reason)) continue;   // too many to log
             if (m.flags & 0x400) {
@@ -1851,10 +2107,11 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
                 continue;
             }
             c.t.address = addr;
-            c.t.arg_register = (m.flags & 0x10) ? 0 : 1;
+            c.t.arg_register = static_cast<u32>(k) + ((m.flags & 0x10) ? 0 : 1);
             c.t.first_instruction = img.rd32(addr);
             c.rank = rankOf(m.name, owner.full());
-            r.log.push_back("  candidate " + c.t.method + " at " + hexOf(addr) + " (string id)");
+            r.log.push_back("  candidate " + c.t.method + " at " + hexOf(addr) + " (string id" +
+                            (k ? ", x" + std::to_string(c.t.arg_register) : std::string()) + ")");
             best.push_back(c);
         }
         // 3. Otherwise methods taking a plain number (System.Int32): Unlock(int trophyId), OnTrophyUnlock(int id).
@@ -1952,9 +2209,31 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
     std::vector<u32> table;
     if (by_name) {
         const u64 room = cave_end > cave_start ? cave_end - cave_start : 0;
-        const u64 per_hook_code = (name_blocks ? 112 : 64) * 4;
+        // Short plain words found in the game ("run", "steam", "epic") last: real ids have capitals, digits or "_".
+        std::stable_partition(ids.begin(), ids.end(), [](const std::string& id) {
+            return id.size() > 8 || std::any_of(id.begin(), id.end(), [](char ch) { return !(ch >= 'a' && ch <= 'z'); });
+        });
+        // The code of one hook without its table, measured (its moved instruction at worst 4 words), 16-aligned.
+        u64 per_hook_code = 112 * 4;
+        if (!name_blocks) {
+            per_hook_code = 0;
+            for (const auto& b : best) {
+                const u64 n = stringCaveCode(cave_start, r.counter, r.bits, b.t.arg_register, {}, 0xD503201Fu, cave_start + 4,
+                                             b.t.id_field, b.t.require_true).size();
+                per_hook_code = std::max<u64>(per_hook_code, (n + 4) * 4 + 16);
+            }
+        }
         size_t fit = 0;
         if (room > best.size() * per_hook_code) fit = static_cast<size_t>((room / best.size() - per_hook_code) / 4);
+        u64 lo = 0, hi = 0, dead = 0;
+        if (fit < ids.size() && !metadata.empty() &&
+            spareRoom(img, metadata, best.size() * per_hook_code + ids.size() * 8, lo, hi, dead, r.log) && hi - lo > room) {
+            cave_start = lo;   // Nine Sols: no room after .text, but debug code nothing calls
+            cave_end = hi;
+            spare_entry = dead;
+            const u64 more = hi - lo;
+            fit = more > best.size() * per_hook_code ? static_cast<size_t>((more / best.size() - per_hook_code) / 4) : 0;
+        }
         if (fit < ids.size()) {
             while (best.size() > 1 && fit < ids.size()) {   // fewer hooks, more ids
                 best.pop_back();
@@ -1979,6 +2258,11 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
     // IPS32: per hook, the branch at the method's entry and its cave.
     const char magic[] = "IPS32";
     r.ips.assign(magic, magic + 5);
+    if (spare_entry) {
+        std::vector<u8> ret;
+        put32(ret, 0xD65F03C0u);
+        ipsRecord(r.ips, spare_entry, ret);
+    }
     u64 next = cave_start;
     for (size_t i = 0; i < best.size(); ++i) {
         Target t = best[i].t;
@@ -1986,7 +2270,8 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
         const std::vector<u32> code =
             name_blocks ? ueNameCaveCode(t.cave, r.counter, r.bits, name_blocks, t.arg_register, true, table, t.first_instruction,
                                          t.address + 4)
-            : by_name ? stringCaveCode(t.cave, r.counter, r.bits, t.arg_register, table, t.first_instruction, t.address + 4)
+            : by_name ? stringCaveCode(t.cave, r.counter, r.bits, t.arg_register, table, t.first_instruction, t.address + 4, t.id_field,
+                                       t.require_true)
                     : caveCode(t.cave, r.counter, r.bits, t.arg_register, nbits, t.first_instruction, t.address + 4);
         next = (t.cave + code.size() * 4 + 15) & ~15ull;
         if (next > cave_end) {
@@ -2004,7 +2289,10 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
         ipsRecord(r.ips, t.address, branch);
         r.hooks.push_back(t);
     }
-    if (!metadata.empty() && md.methodCount()) addResync(img, md, r, next, cave_end, ram_end, nbits);
+    if (!metadata.empty() && md.methodCount()) {
+        addReenable(img, md, r);
+        addResync(img, md, r, next, cave_end, ram_end, nbits);
+    }
     const char eof[] = "EEOF";
     r.ips.insert(r.ips.end(), eof, eof + 4);
 
@@ -2789,6 +3077,33 @@ static void recordTargets(const Image& img, const std::vector<u8>& metadata, std
         }
     }
     log.push_back(what + ": " + std::to_string(targets.size()) + " named like events");
+}
+
+static bool spareRoom(const Image& img, const std::vector<u8>& metadata, u64 need, u64& lo, u64& hi, u64& dead,
+                      std::vector<std::string>& log) {
+    std::vector<Target> targets;
+    std::string what;
+    std::vector<std::string> quiet;
+    std::map<u64, SpareName> names;
+    recordTargets(img, metadata, targets, what, quiet, names);
+    if (names.empty()) return false;
+    std::vector<std::string> found;
+    const std::vector<Region> regions = codeRegions(img, std::vector<GmFunc>(), need + 0x100000, found, &names);
+    size_t best = regions.size();
+    for (size_t k = 0; k < regions.size(); ++k) {
+        if (regions[k].dead && (best == regions.size() || regions[k].hi - regions[k].lo > regions[best].hi - regions[best].lo)) best = k;
+    }
+    if (best == regions.size()) return false;
+    lo = (regions[best].lo + 15) & ~15ull;
+    hi = regions[best].hi;
+    dead = regions[best].dead;
+    for (const auto& f : found) {
+        if (f.find(hexOf(hi - regions[best].dead)) != std::string::npos) {
+            log.push_back("hook " + f);
+            break;
+        }
+    }
+    return lo < hi;
 }
 
 Result makeRecord(const std::string& main_nso, const std::vector<u8>& metadata) {
@@ -3882,7 +4197,7 @@ Result makeNative(const std::string& main_nso, const std::vector<std::string>& s
     size_t fit = 0;
     placeHooks(r, targets, regions, [&](size_t i, u64 cave) {
         const Target& t = targets[i];
-        if (picks[i].kind == 'o') return stringCaveCode(cave, r.counter, r.bits, t.arg_register, table, t.first_instruction, t.address + 4);
+        if (picks[i].kind == 'o') return stringCaveCode(cave, r.counter, r.bits, t.arg_register, table, t.first_instruction, t.address + 4, -1);
         return by_name ? cstrCaveCode(cave, r.counter, r.bits, t.arg_register, picks[i].kind == 'w', table, t.first_instruction, t.address + 4)
                        : caveCode(cave, r.counter, r.bits, t.arg_register, nbits, t.first_instruction, t.address + 4);
     }, fit);
@@ -4108,6 +4423,10 @@ bool writeFiles(const Result& r, const std::string& dir, const std::string& titl
     if (r.by_name) readme += "\n(the hash of the last name seen is at " + hexOf(r.counter + 4) + ": a name not in the list sets no bit)";
     readme += "\n";
     readme += "in main's free memory; TrophyNX's live module reads the bit and unlocks the achievement.\n";
+    if (!r.reenabled.empty()) {
+        readme += "The Switch version swapped its achievement checks for empty ones; the patch sends those back to the\n"
+                  "real checks of the class they replace: " + r.reenabled + "\n";
+    }
     if (r.resync.empty()) {
         readme += "Only unlocks from now on are seen, not the ones earned before the patch.\n\n";
     } else {

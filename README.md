@@ -243,6 +243,14 @@ run), and what it resends goes through the hooks like a new unlock. The Hook tab
 When the game has no such method, or no hook at the time the achievement was earned, old achievements stay
 locked: earn them again, or use a save-based list.
 
+**Achievement objects and emptied classes (0.15.17).** Some games unlock an achievement object rather than an
+enum or a name (DAVE THE DIVER: `AchievementManager.UnlockAchievement(AchievementData)`): the hook reads the
+object's id string from its field (found from its `get_Id` getter). Some ports swap their achievement class for an
+empty one (Ultimate Chicken Horse: `NoAchievementChecker`, every check a bare `ret`): the patch sends each empty
+method back to the real one of the class it replaces (`AchievementChecker`), and hooks the call they all end in
+(`SetAchievement(save, "name")`). The Hook tab shows it on a `Re-enable` line. When there is no room after the code for
+the hook, it goes into a debug function nothing calls, as recording does.
+
 **Checking that it works, on the console.** Start the game, press HOME, open TrophyScout from the album
 and press **-** on the game list. Through Atmosphère's cheat service (`dmnt:cht`) it reads the running
 game's memory and shows whether the patch is applied (each hooked method's first instruction), how many

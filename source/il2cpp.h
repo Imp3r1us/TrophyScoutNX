@@ -15,6 +15,7 @@ namespace il2cpp {
 struct TypeDef {
     std::string name, ns;
     s32 byval_type = -1;     // index of this type in the binary's type table: what parameters refer to
+    s32 parent_type = -1;    // its base class, as a type table index (compare with byval_type)
     s32 field_start = -1;
     u16 field_count = 0;
     s32 method_start = -1;
@@ -94,6 +95,7 @@ private:
     size_t td_count_ = 0, fld_count_ = 0, m_count_ = 0, par_count_ = 0, img_count_ = 0;
     // layouts
     u32 td_rec_ = 0, td_byval_ = 0, td_field_start_ = 0, td_field_count_ = 0, td_method_start_ = 0, td_method_count_ = 0;
+    u32 td_parent_ = 0;
     u32 fld_rec_ = 0, par_rec_ = 0, par_type_ = 0, img_rec_ = 0;
     u32 m_rec_ = 0, m_pstart_ = 0, m_token_ = 0, m_flags_ = 0, m_pcount_ = 0, m_index_ = 0;
     u32 m_decl_ = 4, img_type_start_ = 8, img_type_count_ = 12, fdv_rec_ = 12, fdv_data_ = 8;

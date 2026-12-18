@@ -29,6 +29,8 @@ struct Target {
     u32 arg_register = 0;    // w0..w7 holding the enum value
     u32 first_instruction = 0;
     u64 cave = 0;            // where its cave code goes
+    s32 id_field = -1;       // >= 0: the register holds an object; its id (System.String) is at this offset
+    s32 require_true = -1;   // >= 0: counts only when this register (a bool parameter) is true
 };
 
 struct Achievement {
@@ -62,6 +64,7 @@ struct Result {
     u64 counter = 0;                    // main offset of a u32 call counter (how often a hooked method ran)
     u64 bits = 0;                       // main offset of the bit array: value v -> byte bits + v/8, bit v%8
     std::vector<u8> ips;                // IPS32 patch
+    std::string reenabled;              // emptied achievement classes sent back to their base's code ("" none)
     std::string resync;                 // the game's own resync of earned achievements, called by the hook ("" none)
 };
 
@@ -181,7 +184,7 @@ std::vector<u32> recordCaveCode(u64 cave, u64 slot, u32 displaced, u64 back);
 std::vector<u32> eventCaveCode(u64 cave, u64 counter, u64 bits, u32 bit, u32 displaced, u64 back);
 std::vector<u32> caveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, u32 limit, u32 displaced, u64 back);
 std::vector<u32> stringCaveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, const std::vector<u32>& table,
-                                u32 displaced, u64 back);
+                                u32 displaced, u64 back, s32 id_field = -1, s32 require_true = -1);
 u32 stringHash(const std::string& utf8);
 bool pcRelative(u32 instruction);
 bool movable(u32 instruction);   // can start a hooked function (PC-relative ones are rebuilt; literal SIMD loads can't)

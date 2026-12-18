@@ -16,7 +16,7 @@
 01002E700C366000|nolist|record|hook: 463 functions|AudioSunBoss.SunliftBullet_OnSunBossDefeated,Gameplay.Bosses.Cloak.WaterThruster.OnPickup...
 0100307018934000|nolist|app|none|the game unlocks by name, but no names are known: add its PC list (tools/fetch_steam.py)
 0100307018934000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
-0100307018934000|list|app|hook: 13 names (System.String)|0x1B41300 w1
+0100307018934000|list|app|hook: 13 names (System.String)|0x1B41300 w1 0x1C5F9D0 w1
 0100307018934000|list|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
 0100307018934000|nolist|record|hook: 173 functions|UnlockAchievementSampleLogic.UnlockAchievement,nn.ec.PurchasedEvent.PopPurchasedItemInfo...
 01004D501F078000|nolist|app|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
@@ -40,6 +40,9 @@
 010092A0172E4000|nolist|app|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
 010092A0172E4000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
 010092A0172E4000|nolist|record|hook: 4 functions|asCScriptEngine::FinishConstructObject,AkQueuedMsg::Sizeof_KillBank...
+010097F018538000|nolist|app|none|the game unlocks achievement objects by their id, but no ids are known: add its PC list (tools/fetch_steam.py)
+010097F018538000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+010097F018538000|nolist|record|hook: 128 functions|DolphinMissionController01.OnCompleteMission,JDLC.JungleVillageSceneManager.OnFinishWeedCuttingMission...
 0100A1C00359C000|nolist|app|hook: 18 names (string object)|0xB9AC90 w0
 0100A1C00359C000|list|app|hook: 27 names (string object)|0xB9AC90 w0
 0100A1C00359C000|nolist|record|hook: 98 functions|BossFinish,AddCollection...
@@ -48,9 +51,9 @@
 0100C3801C786000|list|app|hook: 85 names (Unreal FName)|0x9472CC w2
 0100C3801C786000|list|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
 0100C3801C786000|nolist|record|hook: 37 functions|WriteAchievementProgress,SetFinishOnMessageWithId...
-0100D810170D0000|nolist|app|none|no method with code on Switch takes an achievement enum, name or number and unlocks (see the log)
+0100D810170D0000|nolist|app|none|the game unlocks achievement objects by their id, but no ids are known: add its PC list (tools/fetch_steam.py)
 0100D810170D0000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
-0100D810170D0000|list|app|none|no method with code on Switch takes an achievement enum, name or number and unlocks (see the log)
+0100D810170D0000|list|app|hook: 35 names (System.String)|0x2138730 w0
 0100D810170D0000|list|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
 0100D810170D0000|nolist|record|hook: 310 functions|AchievementUnlockAction.UnlockAchievement,Timer.ClearFinishedAndCanceledTasks...
 0100E66006406000|nolist|app|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
@@ -58,3 +61,8 @@
 0100E66006406000|list|app|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
 0100E66006406000|list|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
 0100E66006406000|nolist|record|hook: 23 functions|ChangeMissionFlipbook,OnRep_Score...
+0100FCF002A58000|nolist|app|none|the game unlocks by name, but no names are known: add its PC list (tools/fetch_steam.py)
+0100FCF002A58000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+0100FCF002A58000|list|app|hook: 31 names (System.String)|0x1DC8960 w2
+0100FCF002A58000|list|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+0100FCF002A58000|nolist|record|hook: 199 functions|BrainCloud.BrainCloudGamification.ReadCompletedMilestones,BrainCloud.BrainCloudSocialLeaderboard.RemovePlayerScore...

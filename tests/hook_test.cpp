@@ -2,6 +2,8 @@
 // detection and the TrophyNX list it writes.
 #include "hook.h"
 
+#include <algorithm>
+
 #include <cstdio>
 #include <string>
 
@@ -262,6 +264,13 @@ int runHookTests() {
         HCHECK(hook::unsafeToEmpty("CheckFlagAcquired") && hook::unsafeToEmpty(".cctor") && hook::unsafeToEmpty("OnRenderImage") &&
                hook::unsafeToEmpty("Internal_GetNodeDataFromManaged") && hook::unsafeToEmpty("ToString") &&
                !hook::unsafeToEmpty("LogPlayerFields"));
+        {   // An achievement object: its id string from the field (x16), a length cap, the usual name lookup.
+            const std::vector<u32> c = hook::stringCaveCode(0x1000, 0x10000, 0x10008, 1, {1, 2}, 0xD503201Fu, 0x2004, 32);
+            const std::vector<u32> plain = hook::stringCaveCode(0x1000, 0x10000, 0x10008, 1, {1, 2}, 0xD503201Fu, 0x2004);
+            HCHECK(std::find(c.begin(), c.end(), 0xF9401030u) != c.end());     // ldr x16, [x1, #32]
+            HCHECK(std::find(c.begin(), c.end(), 0x7104015Fu) != c.end());     // cmp w10, #256
+            HCHECK(std::find(plain.begin(), plain.end(), 0xF9401030u) == plain.end() && c.size() == plain.size() + 4);
+        }
         HCHECK(hook::resyncName("SyncAchievementUnlockState") && hook::resyncName("RetryAllAchievements") &&
                hook::resyncName("RestoreTrophies") && hook::resyncName("VerifyAndSetMissedAchievements"));
         HCHECK(!hook::resyncName("ResetAchievements") && !hook::resyncName("DebugSyncAchievements") &&

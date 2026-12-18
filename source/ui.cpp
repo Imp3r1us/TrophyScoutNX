@@ -445,6 +445,7 @@ ResultTab buildHookTab(const hook::Result* r, const std::string& why, const std:
         addWrapped(L, fmt("Hooks    : %s at main+%llX, value in w%u", h.method.c_str(),
                           static_cast<unsigned long long>(h.address), h.arg_register), 11);
     }
+    if (!r->reenabled.empty()) addWrapped(L, "Re-enable: " + r->reenabled + " (the port emptied them)", 11);
     if (!r->resync.empty()) addWrapped(L, "Resync   : " + r->resync + " (resends what you already earned)", 11);
     L.push_back(fmt("Memory   : bits at main+%llX, call counter (u32) at main+%llX",
                     static_cast<unsigned long long>(r->bits), static_cast<unsigned long long>(r->counter)));
