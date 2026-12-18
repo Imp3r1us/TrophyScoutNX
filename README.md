@@ -251,6 +251,20 @@ method back to the real one of the class it replaces (`AchievementChecker`), and
 (`SetAchievement(save, "name")`). The Hook tab shows it on a `Re-enable` line. When there is no room after the code for
 the hook, it goes into a debug function nothing calls, as recording does.
 
+**The game's own names and its platform objects (0.15.18).** SUPERHOT unlocks by names of its own
+(`bullet_to_bullet`, `hall_of_fame`), not Steam's ids (`ACH_BULLET_SHOT`), and its `ReportPlatformAchievement(key)`
+is inlined everywhere: no call reaches it. Every unlock ends in the Switch platform object it looks up by key
+(`SystemAchievementManager.get_Item(key)` -> `SystemAchievement.Report()` / `CompleteAchievement()`), which keeps
+the key in a plain field with no getter (`Key`, offset from il2cpp's `fieldOffsets`). TrophyScout now:
+
+- takes an object's id from a string field named like one (`Id`, `Key`, `ApiName`...) when no getter loads it;
+- hooks the console's own layer first (classes named `System...`, `Switch...`, `Nintendo...`);
+- reads the C# literals the code passes as names (il2cpp's string literal slots: v24 usage pairs, v27+ encoded slots,
+  following a `this.key` store to its reload), to the hooked methods and to the achievement lookups taking a key.
+  When none of the PC list's ids is anywhere in the game's literals, those names are the list (at least 4, from half
+  the calls or more), and the PC entries are matched to them by words. SUPERHOT: 29 names, 8 of Steam's 11 named
+  (`bullet_to_bullet`, `katana_to_bullet` and `rifle_kill_3` are Steam's three others, by hand). Not tested in game yet.
+
 **Checking that it works, on the console.** Start the game, press HOME, open TrophyScout from the album
 and press **-** on the game list. Through Atmosphère's cheat service (`dmnt:cht`) it reads the running
 game's memory and shows whether the patch is applied (each hooked method's first instruction), how many

@@ -1340,6 +1340,191 @@ std::vector<u32> resyncCaveCode(u64 cave, u64 state, u64 resync, const std::vect
     return c;
 }
 
+// Il2CppMetadataRegistration {..., typesCount, types, methodSpecsCount, methodSpecs, fieldOffsetsCount, fieldOffsets,
+// typeDefinitionsSizesCount, typeDefinitionsSizes, [metadataUsagesCount, metadataUsages up to v26]}, found by its two
+// counts equal to the metadata's type count: the address of its typeDefinitionsSizes field, 0 when not found.
+u64 metadataRegistration(const Image& img, const Relocs& rel, u64 types) {
+    if (types == 0) return 0;
+    for (const auto& r : img.relative) {
+        const u64 at = r.first;
+        if (at >= 56 && img.rd64(at - 8) == types && img.rd64(at - 24) == types && rel.at(at - 16) && rel.at(at - 48)) return at;
+    }
+    return 0;
+}
+
+// Offset of field `k` (in its type's own fields) of metadata type `t`, from fieldOffsets[t] (one int32 array per
+// type, object header included); -1 when unknown.
+s32 fieldOffset(const Image& img, const Relocs& rel, u64 reg, size_t t, size_t k) {
+    if (!reg) return -1;
+    const u64 offsets = rel.at(reg - 16);
+    const u64 p = offsets ? rel.at(offsets + 8ull * t) : 0;
+    if (!p || p + 4ull * k + 4 > img.mem.size()) return -1;
+    const s32 off = static_cast<s32>(img.rd32(p + 4ull * k));
+    return off >= 16 && off < 0x10000 ? off : -1;
+}
+
+// The binary's Il2CppType `i`: its type byte (0x0E string) and attributes (0x10 static); false when unknown.
+bool binaryType(const Image& img, const Relocs& rel, u64 reg, s32 i, u8& kind, u16& attrs) {
+    if (!reg || i < 0 || static_cast<u64>(i) >= img.rd64(reg - 56)) return false;
+    const u64 e = rel.at(rel.at(reg - 48) + 8ull * static_cast<u64>(i));
+    if (!e || e + 12 > img.mem.size()) return false;
+    attrs = static_cast<u16>(img.rd32(e + 8) & 0xFFFF);
+    kind = img.mem[e + 10];
+    return true;
+}
+
+// Static value of x`reg` just before `at` (at most `n` instructions back): adrp (its page), add #imm, mov, a load of a
+// relocated pointer (a GOT entry). With `slot`, the first load into `reg` gives its address instead (a slot filled at
+// run time, not relocated). Calls end the search unless the register is callee-saved (x19-x28).
+bool valueBefore(const Image& img, const Relocs& rel, u64 at, u32 reg, int n, bool slot, int depth, u64& out) {
+    if (depth > 4) return false;
+    for (int k = 1; k <= n; ++k) {
+        const u64 a = at - 4ull * k;
+        if (a < img.text_off) return false;
+        const u32 i = img.rd32(a);
+        if ((i & 0xFE1F0000u) == 0xD61F0000u || (i & 0xFC000000u) == 0x14000000u) return false;   // ret / br / blr, b
+        if ((i & 0xFC000000u) == 0x94000000u) {                                                      // bl
+            if (reg < 19 || reg > 28) return false;
+            continue;
+        }
+        const bool ldst = (i & 0x0A000000u) == 0x08000000u;
+        if (ldst && (i & 0x3A400000u) == 0x28400000u && ((i >> 10) & 31) == reg) return false;   // ldp's second
+        if ((i & 31) != reg) continue;
+        if ((i & 0x9F000000u) == 0x90000000u) {                                                      // adrp
+            if (slot) return false;
+            s64 imm = static_cast<s64>((((i >> 5) & 0x7FFFF) << 2) | ((i >> 29) & 3));
+            if (imm & (1 << 20)) imm -= (1 << 21);
+            out = (a & ~0xFFFull) + static_cast<u64>(imm << 12);
+            return true;
+        }
+        if ((i & 0xFFE0FFE0u) == 0xAA0003E0u) {                                                      // mov xd, xm
+            return valueBefore(img, rel, a, (i >> 16) & 31, n - k, slot, depth + 1, out);
+        }
+        if ((i & 0xFFC00000u) == 0x91000000u && !slot) {                                             // add xd, xn, #imm
+            u64 base;
+            if (!valueBefore(img, rel, a, (i >> 5) & 31, n - k, false, depth + 1, base)) return false;
+            out = base + ((i >> 10) & 0xFFF);
+            return true;
+        }
+        if ((i & 0xFFC00000u) == 0xF9400000u && slot) {
+            // A field read back after this function stored it ("str x8, [x19, #16] ... ldr x1, [x19, #16]": a
+            // constructor setting this.key, then looking it up): the value stored.
+            const u32 base_reg = (i >> 5) & 31, imm = (i >> 10) & 0xFFF;
+            for (int j = k + 1; j <= n && base_reg != 31; ++j) {
+                const u64 b = at - 4ull * j;
+                if (b < img.text_off) break;
+                const u32 w = img.rd32(b);
+                if ((w & 0xFFC00000u) == 0xF9000000u && ((w >> 5) & 31) == base_reg && ((w >> 10) & 0xFFF) == imm) {
+                    return valueBefore(img, rel, b, w & 31, n - j, true, depth + 1, out);
+                }
+                if ((w & 0xFE1F0000u) == 0xD61F0000u || (w & 0xFC000000u) == 0x14000000u) break;
+                if ((w & 0xFC000000u) == 0x94000000u && (base_reg < 19 || base_reg > 28)) break;
+                const bool st = (w & 0x0A000000u) == 0x08000000u && !(w & 0x00400000u);
+                if (!st && (w & 31) == base_reg) break;   // the base changed
+            }
+        }
+        if ((i & 0xFFC00000u) == 0xF9400000u) {                                                      // ldr xd, [xn, #imm]
+            u64 base;
+            if (!valueBefore(img, rel, a, (i >> 5) & 31, n - k, false, depth + 1, base)) return false;
+            const u64 g = base + ((i >> 10) & 0xFFF) * 8;
+            const u64 p = rel.at(g);
+            if (slot) {
+                if (p) return false;
+                out = g;
+                return true;
+            }
+            if (!p) return false;
+            out = p;
+            return true;
+        }
+        if (ldst && !(i & 0x00400000u)) continue;                                                     // a store
+        if ((i & 0x7E000000u) == 0x34000000u || (i & 0x7E000000u) == 0x36000000u) continue;          // cbz / tbz
+        return false;                                                                                 // written otherwise
+    }
+    return false;
+}
+
+// Literals a call passes as an id: no spaces or control characters, 2 to 80 bytes.
+bool idShapedLiteral(const std::string& s) {
+    if (s.size() < 2 || s.size() > 80) return false;
+    for (unsigned char c : s) {
+        if (c <= 0x20 || c == 0x7F) return false;
+    }
+    return true;
+}
+
+// The C# string literals the game's code passes in x`reg` to `target` (calls and tail calls). il2cpp loads a
+// literal from its own slot, filled on first use: "adrp; ldr x8, [GOT]; ldr x1, [x8]". Which literal a slot holds:
+// v23 - v24 from the metadata's usage pairs and the binary's metadataUsages table (Il2CppMetadataRegistration's
+// last {count, pointer}); from v27 the slot's initial value encodes it ((type << 29 | index << 1) | 1, type 5).
+std::vector<std::string> literalArgs(const Image& img, const Relocs& rel, const il2cpp::Metadata& md,
+                                     const std::vector<std::pair<u64, u32>>& targets, std::vector<std::string>& log,
+                                     size_t* calls_out = nullptr, size_t* resolved_out = nullptr) {
+    std::vector<std::string> out;
+    if (md.literalCount() == 0 || targets.empty()) return out;
+    std::map<u64, u32> slot_lit;
+    if (md.version() < 27) {
+        // Il2CppMetadataRegistration ends with {fieldOffsetsCount, fieldOffsets, typeDefinitionsSizesCount,
+        // typeDefinitionsSizes, metadataUsagesCount, metadataUsages}: both first counts are the type count. The
+        // table has a slot per destination index of the pairs (its count field isn't that: SUPERHOT's is the
+        // number of usage lists), as Il2CppDumper reads it.
+        const auto pairs = md.usagePairs();
+        const u64 types = md.typeCount();
+        u64 n = 0;
+        for (const auto& p : pairs) n = std::max<u64>(n, static_cast<u64>(p.first) + 1);
+        const u64 at = metadataRegistration(img, rel, types);   // &typeDefinitionsSizes
+        u64 table = at ? rel.at(at + 16) : 0;
+        if (n == 0 || n > 10000000 || table < img.data_off || table + n * 8 > img.mem.size()) table = 0;
+        if (!table) {
+            log.push_back("literals: no metadataUsages table in main");
+            return out;
+        }
+        for (const auto& p : pairs) {
+            if ((p.second >> 29) != 5) continue;
+            if (p.first >= n) continue;
+            const u64 s = rel.at(table + 8ull * p.first);
+            if (s) slot_lit[s] = p.second & 0x1FFFFFFFu;
+        }
+        log.push_back("literals: " + std::to_string(slot_lit.size()) + " string literal slots (metadataUsages: " +
+                      std::to_string(n) + " at " + hexOf(table) + ")");
+    }
+    auto literalAt = [&](u64 slot, u32& idx) {
+        if (md.version() < 27) {
+            const auto it = slot_lit.find(slot);
+            if (it == slot_lit.end()) return false;
+            idx = it->second;
+        } else {
+            const u64 v = img.rd64(slot);
+            if ((v >> 32) != 0 || !(v & 1) || ((v >> 29) & 7) != 5) return false;
+            idx = static_cast<u32>((v & 0x1FFFFFFEu) >> 1);
+        }
+        return idx < md.literalCount();
+    };
+    std::map<u64, u32> reg_of(targets.begin(), targets.end());
+    std::set<std::string> seen;
+    size_t calls = 0, resolved = 0;
+    const u64 end = img.text_off + img.text_size;
+    for (u64 a = img.text_off; a + 4 <= end; a += 4) {
+        const u32 i = img.rd32(a);
+        if ((i & 0x7C000000u) != 0x14000000u) continue;   // b / bl
+        const u64 t = static_cast<u64>(static_cast<s64>(a) + signExtend(i & 0x3FFFFFFu, 26) * 4);
+        const auto it = reg_of.find(t);
+        if (it == reg_of.end()) continue;
+        ++calls;
+        u64 slot;
+        u32 idx;
+        if (!valueBefore(img, rel, a, it->second, 24, true, 0, slot) || !literalAt(slot, idx)) continue;
+        ++resolved;
+        const std::string s = md.literal(idx);
+        if (idShapedLiteral(s) && seen.insert(s).second) out.push_back(s);
+    }
+    if (calls_out) *calls_out = calls;
+    if (resolved_out) *resolved_out = resolved;
+    log.push_back("literals passed to the hooked method(s): " + std::to_string(resolved) + " of " + std::to_string(calls) +
+                  " calls, " + std::to_string(out.size()) + " different");
+    return out;
+}
+
 }   // namespace
 
 // Room for hook code in a Unity debug method nothing calls (defined with the recording code): the largest region.
@@ -1941,6 +2126,67 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
         }
     }
 
+    // Names for by-name / by-object hooks. Besides the PC list's ids, the C# literals the game's code passes: to the
+    // hooked methods (`hooked`) and to every method of an achievement class whose first parameter is a string named
+    // like an id or a key (lookups like SUPERHOT's SystemAchievementManager.get_Item(key): only read, never hooked).
+    // When the game passes names of its own and none is a PC id (SUPERHOT: "bullet_to_bullet", Steam
+    // ACH_BULLET_SHOT), those are the names: the PC entries are matched to them afterwards, by words.
+    auto takeNames = [&](std::vector<std::pair<u64, u32>> targets) {
+        s32 str_type = -1;
+        for (size_t t = 0; t < md.typeCount() && str_type < 0; ++t) {
+            const il2cpp::TypeDef td = md.type(t);
+            if (td.name == "String" && td.ns == "System") str_type = td.byval_type;
+        }
+        for (size_t i = 0; i < md.methodCount() && str_type >= 0; ++i) {
+            const il2cpp::MethodDef m = md.method(i);
+            if (m.param_count < 1 || m.param_count > 2 || (m.flags & 0x400) || m.declaring_type < 0) continue;
+            const il2cpp::ParamDef p = md.param(static_cast<size_t>(m.param_start));
+            const std::string pl = lower(p.name);
+            if (p.type != str_type || !(idLikeParam(p.name) || pl == "key" || endsWith(pl, "key") || pl == "name")) continue;
+            const il2cpp::TypeDef owner = md.type(static_cast<size_t>(m.declaring_type));
+            if (!analyzer::achievementWord(lower(owner.full() + "." + m.name))) continue;
+            std::string why;
+            const u64 addr = codeOf(m, why);
+            if (addr) targets.emplace_back(addr, (m.flags & 0x10) ? 0 : 1);
+        }
+        std::sort(targets.begin(), targets.end());
+        targets.erase(std::unique(targets.begin(), targets.end(), [](const auto& a, const auto& b) { return a.first == b.first; }),
+                      targets.end());
+        size_t calls = 0, resolved = 0;
+        std::vector<std::string> passed = literalArgs(img, Relocs(img), md, targets, r.log, &calls, &resolved);
+        // A name set, not a few stray literals (SIGNALIS: "bad", "die", "gun" in 4 of 20 calls): 4 names or more,
+        // from at least half the calls.
+        if (passed.size() < 4 || resolved * 2 < calls) {
+            if (!passed.empty()) r.log.push_back("  too few to be the game's names: not used");
+            passed.clear();
+        }
+        // The PC ids anywhere in the game's literals (SIGNALIS passes 3 literals itself, its 13 Steam ids otherwise):
+        // then they are the game's names, and the literals passed only add to them.
+        bool pc_in_game = false, any_pc = false;
+        {
+            std::set<std::string> want;
+            for (const auto& x : string_ids) {
+                if (!x.empty()) want.insert(x);
+            }
+            any_pc = !want.empty();
+            for (size_t k = 0; k < md.literalCount() && !want.empty() && !pc_in_game; ++k) {
+                pc_in_game = want.count(md.literal(static_cast<u32>(k))) != 0;
+            }
+        }
+        if (passed.size() >= 2 && !pc_in_game) {
+            ids = passed;
+            std::string some;
+            for (size_t k = 0; k < passed.size() && k < 4; ++k) some += (k ? ", " : "") + passed[k];
+            r.log.push_back("the game passes its own names (" + some + (passed.size() > 4 ? ", ..." : "") + ")" +
+                            (any_pc ? ", not the PC list's ids: hooked by those" : ""));
+            return;
+        }
+        for (const auto& x : string_ids) {
+            if (!x.empty() && x.size() < 256 && std::find(ids.begin(), ids.end(), x) == ids.end()) ids.push_back(x);
+        }
+        if (ids.empty()) ids = passed;
+    };
+
     // 1b. Methods taking an achievement object whose id is a string field (TKoU's UnlockAchievement(AchievementData),
     //     DAVE THE DIVER), or such an object's own Unlock(): the field from its getter (get_Id: ldr x0, [x0, #off]).
     //     Taken over an enum whose methods don't say unlock / award / grant (DAVE's event-trigger enum).
@@ -1954,6 +2200,9 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
             if (td.name == "Boolean" && td.ns == "System") bool_type = td.byval_type;
         }
         std::map<size_t, s32> field_of;   // type -> id field offset (-1: none)
+        const Relocs rel_obj(img);
+        u64 md_reg = 0;         // Il2CppMetadataRegistration, looked up on first need
+        bool md_reg_known = false;
         auto idField = [&](size_t t) -> s32 {
             const auto it = field_of.find(t);
             if (it != field_of.end()) return it->second;
@@ -1989,6 +2238,33 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
                     best_rank = n;
                 }
             }
+            }
+            // No getter: a plain string field with such a name (SUPERHOT's SystemAchievement.Key, the platform
+            // object every unlock reaches), its offset from the binary's fieldOffsets.
+            if (best_off < 0) {
+                if (!md_reg_known) {
+                    md_reg_known = true;
+                    md_reg = metadataRegistration(img, rel_obj, md.typeCount());
+                }
+                static const char* const kFieldNames[] = {"id", "key", "apiname", "apiid", "achievementid", "steamid",
+                                                          "platformid", "identifier", "internalname", "achievementkey"};
+                for (size_t tt : chain) {
+                    const il2cpp::TypeDef td = md.type(tt);
+                    for (u16 k = 0; k < td.field_count && td.field_start >= 0 && best_off < 0; ++k) {
+                        const il2cpp::FieldDef f = md.field(static_cast<size_t>(td.field_start) + k);
+                        std::string l = lower(f.name);
+                        if (l.size() > 1 && (l[0] == '_' || l.rfind("m_", 0) == 0)) l = l.substr(l[0] == '_' ? 1 : 2);
+                        if (std::find_if(std::begin(kFieldNames), std::end(kFieldNames),
+                                         [&](const char* x) { return l == x; }) == std::end(kFieldNames)) {
+                            continue;
+                        }
+                        u8 kind = 0;
+                        u16 attrs = 0;
+                        if (!binaryType(img, rel_obj, md_reg, f.type, kind, attrs) || kind != 0x0E || (attrs & 0x10)) continue;
+                        best_off = fieldOffset(img, rel_obj, md_reg, tt, k);
+                    }
+                    if (best_off >= 0) break;
+                }
             }
             field_of[t] = best_off;
             return best_off;
@@ -2032,6 +2308,12 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
             c.t.require_true = require;
             c.t.first_instruction = img.rd32(addr);
             c.rank = rankOf(m.name, owner.full());
+            // The console's own layer (SUPERHOT's SystemAchievement / SwitchAchievement): every unlock reaches it.
+            const std::string on = lower(owner.name);
+            if (!contains(lower(owner.full()), "platform") &&
+                (contains(on, "system") || contains(on, "switch") || contains(on, "nintendo"))) {
+                c.rank += 4;
+            }
             r.log.push_back("  candidate " + c.t.method + " at " + hexOf(addr) + " (achievement object, id string at +" +
                             hexOf(static_cast<u64>(field)) + ")");
             by_object.push_back(c);
@@ -2046,14 +2328,12 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
             best = by_object;
             best_members.clear();
             best_enum.clear();
-            for (const auto& s : string_ids) {
-                if (!s.empty() && s.size() < 256 && std::find(ids.begin(), ids.end(), s) == ids.end()) ids.push_back(s);
-            }
+            takeNames({});
             if (ids.empty()) {
                 r.why = "the game unlocks achievement objects by their id, but no ids are known: add its PC list (tools/fetch_steam.py)";
                 return r;
             }
-            r.log.push_back("string ids: " + std::to_string(ids.size()) + " known names (PC list and ids found in the game)");
+            r.log.push_back("string ids: " + std::to_string(ids.size()) + " known names (PC list, ids found in the game, names its code passes)");
         }
     }
 
@@ -2162,14 +2442,14 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
             for (size_t k = 0; k < n; ++k) best_members.push_back(il2cpp::EnumMember{"ACHIEVEMENT_" + std::to_string(k), static_cast<s64>(k)});
             r.log.push_back("number ids: " + std::to_string(n) + " (" + (n == 64 && string_ids.size() < 2 ? "no PC list: 0 to 63" : "the PC list's count") + ")");
         } else {
-            for (const auto& s : string_ids) {
-                if (!s.empty() && s.size() < 256 && std::find(ids.begin(), ids.end(), s) == ids.end()) ids.push_back(s);
-            }
+            std::vector<std::pair<u64, u32>> targets;
+            for (const auto& c : best) targets.emplace_back(c.t.address, c.t.arg_register);
+            takeNames(targets);
             if (ids.empty()) {
                 r.why = "the game unlocks by name, but no names are known: add its PC list (tools/fetch_steam.py)";
                 return r;
             }
-            r.log.push_back("string ids: " + std::to_string(ids.size()) + " known names (PC list and ids found in the game)");
+            r.log.push_back("string ids: " + std::to_string(ids.size()) + " known names (PC list, ids found in the game, names its code passes)");
         }
     }
     }   // il2cpp

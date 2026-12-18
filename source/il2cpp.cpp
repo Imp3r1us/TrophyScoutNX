@@ -212,6 +212,7 @@ bool Metadata::loadV35(std::string& why) {
         w_type_ = T;
         methods_ok_ = true;
         old_methods_ = false;
+        findLiterals();
         return true;
     }
     why = "unexpected record sizes for metadata v" + std::to_string(v);
@@ -344,7 +345,67 @@ bool Metadata::load(std::vector<u8> bytes, std::string& why) {
             break;
         }
     }
+    if (version_ < 27) {   // images, assemblies, metadataUsageLists, metadataUsagePairs (after rgctxEntries up to v24.1)
+        const u32 at = (version_ == 23 || old_methods_ ? 176 : 168) + 24;
+        u64 off, size;
+        if (table(at, off, size) && size % 8 == 0) {
+            pairs_off_ = off;
+            pairs_size_ = size;
+        }
+    }
+    findLiterals();
     return true;
+}
+
+void Metadata::findLiterals() {
+    const u32 stride = version_ >= 38 ? 12 : 8;
+    const u64 lo = rd32(8), lsize = rd32(12);
+    const u64 dat = version_ >= 35 ? rd32(8 + stride) : rd32(16);
+    const u64 dsize = version_ >= 35 ? rd32(12 + stride) : rd32(20);
+    if (lo + lsize > m_.size() || dat + dsize > m_.size()) return;
+    // {length, dataIndex}: every literal inside the data, in order.
+    auto fits = [&](u32 rec) {
+        if (lsize == 0 || lsize % rec != 0) return false;
+        u64 prev = 0;
+        for (u64 o = 0; o < lsize; o += rec) {
+            const u64 len = rec == 8 ? rd32(lo + o) : 0;
+            const u64 idx = rd32(lo + o + (rec == 8 ? 4 : 0));
+            if (idx < prev || idx + len > dsize) return false;
+            prev = idx;
+        }
+        return true;
+    };
+    for (u32 rec : {8u, 4u}) {
+        if (rec == 4 && version_ < 35) break;
+        if (!fits(rec)) continue;
+        lit_off_ = lo;
+        lit_rec_ = rec;
+        lit_count_ = static_cast<size_t>(lsize / rec);
+        lit_data_off_ = dat;
+        lit_data_size_ = dsize;
+        return;
+    }
+}
+
+std::string Metadata::literal(u32 i) const {
+    if (i >= lit_count_) return std::string();
+    const u64 r = lit_off_ + static_cast<u64>(i) * lit_rec_;
+    u64 idx, len;
+    if (lit_rec_ == 8) {
+        len = rd32(r);
+        idx = rd32(r + 4);
+    } else {
+        idx = rd32(r);
+        len = (i + 1 < lit_count_ ? rd32(r + 4) : lit_data_size_) - idx;
+    }
+    if (idx + len > lit_data_size_ || len > 4096) return std::string();
+    return std::string(reinterpret_cast<const char*>(&m_[lit_data_off_ + idx]), static_cast<size_t>(len));
+}
+
+std::vector<std::pair<u32, u32>> Metadata::usagePairs() const {
+    std::vector<std::pair<u32, u32>> out;
+    for (u64 o = 0; o < pairs_size_; o += 8) out.emplace_back(rd32(pairs_off_ + o), rd32(pairs_off_ + o + 4));
+    return out;
 }
 
 TypeDef Metadata::type(size_t i) const {
@@ -403,6 +464,15 @@ std::string Metadata::imageOfType(s32 type_index) const {
         }
     }
     return std::string();
+}
+
+FieldDef Metadata::field(size_t i) const {
+    FieldDef f;
+    if (i >= fld_count_) return f;
+    const u64 r = fld_off_ + i * fld_rec_;
+    f.name = str(rd32(r));
+    f.type = rdIndex(r + 4, w_type_);
+    return f;
 }
 
 std::vector<Enum> Metadata::enums() const {

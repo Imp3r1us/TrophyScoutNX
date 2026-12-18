@@ -38,6 +38,11 @@ struct ParamDef {
     s32 type = -1;           // compare with TypeDef::byval_type
 };
 
+struct FieldDef {
+    std::string name;
+    s32 type = -1;           // index in the binary's type table (its own entry: field attributes are part of it)
+};
+
 struct ImageDef {
     std::string name;        // "Assembly-CSharp.dll"
     s32 type_start = 0;
@@ -71,6 +76,8 @@ public:
     TypeDef type(size_t i) const;
     MethodDef method(size_t i) const;
     ParamDef param(size_t i) const;
+    size_t fieldCount() const { return fld_count_; }
+    FieldDef field(size_t i) const;   // {nameIndex, typeIndex, token}
     ImageDef image(size_t i) const;
     std::string imageOfType(s32 type_index) const;
 
@@ -79,7 +86,16 @@ public:
 
     std::string str(u32 index) const;
 
+    // String literals (C# "..." in the code), by literal index: "" when out of range or unread. Records are
+    // {length, dataIndex} up to v31; from v35 they are tried as that, else as {dataIndex} alone.
+    size_t literalCount() const { return lit_count_; }
+    std::string literal(u32 i) const;
+    // v23 - v24.x: metadataUsagePairs {destinationIndex, encodedSourceIndex}: which metadata each of the binary's
+    // usage slots holds (type in the top 3 bits, 5 = string literal). Empty from v27 (the slots encode it).
+    std::vector<std::pair<u32, u32>> usagePairs() const;
+
 private:
+    void findLiterals();
     u32 rd32(u64 at) const;
     s32 rds32(u64 at) const { return static_cast<s32>(rd32(at)); }
     u16 rd16(u64 at) const;
@@ -102,6 +118,9 @@ private:
     // index widths (4 bytes up to v35)
     u32 w_type_ = 4, w_td_ = 4, w_field_ = 4, w_method_ = 4, w_param_ = 4, w_data_ = 4;
     bool methods_ok_ = false, old_methods_ = false;
+    u64 lit_off_ = 0, lit_data_off_ = 0, lit_data_size_ = 0, pairs_off_ = 0, pairs_size_ = 0;
+    size_t lit_count_ = 0;
+    u32 lit_rec_ = 8;
 };
 
 } // namespace il2cpp
