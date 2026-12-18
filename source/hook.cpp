@@ -1326,7 +1326,7 @@ std::vector<u32> resyncCaveCode(u64 cave, u64 state, u64 resync, const std::vect
 // After the unlock hooks: the resync methods nothing calls that reach one of them, each called from a method of
 // the object it needs. Adds its cave and branch to r.ips (before EEOF) and moves `next` past it.
 bool resyncName(const std::string& name) {
-    static const char* const kVerbs[] = {"sync", "restore", "reapply", "resend", "retry", "refresh", "reconcile", "catchup"};
+    static const char* const kVerbs[] = {"sync", "restore", "reapply", "resend", "retry", "refresh", "reconcile", "catchup", "missed", "verify"};
     static const char* const kNot[] = {"debug", "cheat", "test", "reset", "clear", "delete", "remove", "wipe"};
     const std::string l = lower(name);
     if (!contains(l, "achiev") && !contains(l, "troph")) return false;

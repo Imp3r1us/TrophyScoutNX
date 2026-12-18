@@ -263,7 +263,7 @@ int runHookTests() {
                hook::unsafeToEmpty("Internal_GetNodeDataFromManaged") && hook::unsafeToEmpty("ToString") &&
                !hook::unsafeToEmpty("LogPlayerFields"));
         HCHECK(hook::resyncName("SyncAchievementUnlockState") && hook::resyncName("RetryAllAchievements") &&
-               hook::resyncName("RestoreTrophies"));
+               hook::resyncName("RestoreTrophies") && hook::resyncName("VerifyAndSetMissedAchievements"));
         HCHECK(!hook::resyncName("ResetAchievements") && !hook::resyncName("DebugSyncAchievements") &&
                !hook::resyncName("UnlockAchievement") && !hook::resyncName("CacheAchievements") &&
                !hook::resyncName("SyncSettings"));
