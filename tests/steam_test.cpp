@@ -47,6 +47,13 @@ int runSteamTests() {
     const auto old = steam::parseCommunity("<h3>First <b>Steps</b></h3>\n <h5>Finish the tutorial</h5><h3>X</h3>");
     SCHECK(old.size() == 1 && old[0].name == "First Steps" && old[0].desc == "Finish the tutorial" && old[0].id.empty());
 
+    // Built-in maps (0.16.3): the console's own Steam download keeps SUPERHOT's game keys without maps/ on the SD.
+    {
+        const auto bm = steam::parseMap(steam::builtinMap("01001a500e8b4000"));
+        SCHECK(bm.count("ACH_JUMP_KILL") && bm.at("ACH_JUMP_KILL") == "jump_kill");
+        SCHECK(bm.count("ACH_SUBWAY") && bm.at("ACH_SUBWAY") == "subway");
+        SCHECK(steam::builtinMap("0100000000000000").empty());
+    }
     const auto map = steam::parseMap("# SUPERHOT\nACH_BULLET_SHOT = bullet_to_bullet\nbad line\n");
     SCHECK(map.size() == 1 && map.at("ACH_BULLET_SHOT") == "bullet_to_bullet");
     const std::string t = steam::listText(1497440, "COCOON", steam::communityUrl(1497440), "2026-12-18T10:00:00Z",

@@ -25,6 +25,7 @@ python3 tests/make_batch_fixture.py "$out/test.nso" "$out/fx"
 SCOUT_BATCH_BIN="$out/scout_batch" sh tools/batch.sh --stages > /dev/null
 python3 tests/batch_e2e.py "$out/scout_batch" "$out/fx" "$out"
 python3 tests/fetch_steam_test.py
+python3 tools/make_maps.py --check
 python3 tests/fetch_list_test.py
 
 # Direct report (0.15.20): the generated code run in an emulator, with and without TrophyNX's port. Needs the

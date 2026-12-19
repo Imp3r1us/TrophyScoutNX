@@ -46,6 +46,9 @@ std::string titleFromPage(const std::string& page);   // "<title>Steam Community
 
 // An id map (maps/<TID>.txt: "<list id> = <game key>" lines, '#' comments).
 std::map<std::string, std::string> parseMap(const std::string& text);
+// The map built into TrophyScout for a title (source/maps_builtin.h, from maps/ by tools/make_maps.py); "" if none.
+// The console uses it when the SD card has no maps/<TID>.txt, so a downloaded list keeps the game's own keys.
+std::string builtinMap(const std::string& tid);
 
 // The reference list file, as fetch_steam.py writes it. retrieved: "2026-12-18T10:00:00Z".
 std::string listText(long long appid, const std::string& name, const std::string& url, const std::string& retrieved,

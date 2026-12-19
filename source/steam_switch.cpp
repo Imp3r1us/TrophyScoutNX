@@ -131,7 +131,9 @@ bool fetchApp(const App& app, const std::string& tid, std::string& out_path, std
         return false;
     }
     const std::string name = app.name.empty() ? titleFromPage(page) : app.name;
-    const auto idmap = parseMap(readSmall(std::string(selector::kRootDir) + "/maps/" + tid + ".txt"));
+    std::string maptext = readSmall(std::string(selector::kRootDir) + "/maps/" + tid + ".txt");
+    if (maptext.empty()) maptext = builtinMap(tid);   // the maps shipped in TrophyScout (maps/ in the repo)
+    const auto idmap = parseMap(maptext);
 
     out_path = std::string(selector::kListsDir) + "/" + tid + ".txt";
     // A list already there (maybe written by hand from a PS4 page) is kept as .bak.

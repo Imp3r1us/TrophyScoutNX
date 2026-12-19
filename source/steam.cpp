@@ -1,5 +1,7 @@
 #include "steam.h"
 
+#include "maps_builtin.h"
+
 #include "json.h"
 
 #include <cstdio>
@@ -214,6 +216,14 @@ std::vector<reflist::Entry> parseCommunity(const std::string& page) {
         at = d_end;
     }
     return out;
+}
+
+std::string builtinMap(const std::string& tid) {
+    std::string up = tid;
+    for (char& c : up) c = static_cast<char>(c >= 'a' && c <= 'z' ? c - 32 : c);
+    for (const auto& m : builtin::kIdMaps)
+        if (up == m.tid) return m.text;
+    return "";
 }
 
 std::map<std::string, std::string> parseMap(const std::string& text) {

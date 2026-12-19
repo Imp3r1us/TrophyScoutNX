@@ -82,7 +82,7 @@ game's name (trademark signs and "for Nintendo Switch" dropped) and takes the on
 Several are never guessed: a menu lists Steam's results, **A** takes the selected one, **X** opens the keyboard
 to search another name (when the Switch title differs from Steam's), **B** cancels. Then it reads the
 community achievements page and writes `lists/<TID>.txt`, the same file as `fetch_steam.py` (an older one is
-kept as `.txt.bak`; `maps/<TID>.txt` on the SD card is applied too). libcurl with the system's TLS; only the
+kept as `.txt.bak`; the id map is applied too: `maps/<TID>.txt` on the SD card, else the one built into TrophyScout from the repo's `maps/` (0.16.3; `tools/make_maps.py` writes `source/maps_builtin.h`)). libcurl with the system's TLS; only the
 game's name or app id is sent to Steam. Then press **A**.
 
 **Steam, on a PC** (no API key needed; only the game's name or app id is sent to Steam):
