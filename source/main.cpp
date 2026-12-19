@@ -6,7 +6,9 @@
 #include "game_selector.h"
 #include "hook.h"
 #include "livecheck.h"
+#include "memscreen.h"
 #include "reflist.h"
+#include "steam.h"
 #include "nso.h"
 #include "scanner.h"
 #include "ui.h"
@@ -15,6 +17,8 @@
 #include <switch.h>
 #include <malloc.h>
 #include <algorithm>
+#include <functional>
+#include <memory>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -24,7 +28,9 @@ namespace {
 enum class ScreenState {
     GameList,
     ScanResults,
-    ErrorView
+    ErrorView,
+    SteamPick,    // choosing the game's Steam entry (R on the game list)
+    MemSearch     // the running game's memory search (L on the game list)
 };
 
 void adjustListScroll(size_t selected, size_t total, size_t& scroll_offset) {
@@ -116,8 +122,7 @@ int main(int argc, char* argv[]) {
                   static_cast<int>(appletGetAppletType()), applet_mode ? "applet mode" : "application");
     std::vector<std::string> keywords = scanner::loadKeywords(selector::kKeywordsPath, true);
 
-    std::string status_banner;
-    std::vector<GameTarget> targets = selector::discoverGameTargets(status_banner);
+    std::vector<GameTarget> targets;
 
     ScreenState state = ScreenState::GameList;
     size_t selected_idx = 0;
@@ -140,9 +145,27 @@ int main(int argc, char* argv[]) {
         const bool inst = last_hook.ok && hook::installed(last_hook, "sdmc:", hook_tid);
         result_tabs[hook_tab] = ui::buildHookTab(hook_tried ? &last_hook : nullptr, hook_why, hook_package, inst, hook_status);
     };
+    // Steam list (R on the game list): the search's results, the one selected, for which game.
+    std::vector<steam::App> steam_apps;
+    size_t steam_sel = 0;
+    std::string steam_tid, steam_game, steam_term, steam_msg;
+    std::string status_banner;
+    auto steamFetch = [&](const steam::App& app) {
+        std::string path, summary, why;
+        if (steam::fetchApp(app, steam_tid, path, summary, why)) {
+            status_banner = "Steam list: " + summary + ". Press A to analyze with it.";
+            applog::write("steam: %s -> %s", summary.c_str(), path.c_str());
+            return true;
+        }
+        status_banner = "Steam list: " + why;
+        applog::write("steam: %s: %s", steam_game.c_str(), why.c_str());
+        return false;
+    };
     std::string last_error_stage;
     std::string last_error_msg;
     size_t line_scroll = 0;
+
+    targets = selector::discoverGameTargets(status_banner);
 
     bool dirty = true;
     u64 hold_ticks = 0;
@@ -174,13 +197,24 @@ int main(int argc, char* argv[]) {
         const bool press_up = ((kDown & (HidNpadButton_Up | HidNpadButton_StickLUp)) != 0) || repeat_up;
         const bool press_down = ((kDown & (HidNpadButton_Down | HidNpadButton_StickLDown)) != 0) || repeat_down;
 
-        if (kDown & HidNpadButton_X) {
+        if ((kDown & HidNpadButton_X) && state != ScreenState::SteamPick && state != ScreenState::MemSearch) {
             keywords = scanner::loadKeywords(selector::kKeywordsPath, true);
             status_banner = "Reloaded " + std::to_string(keywords.size()) + " keyword(s) from keywords.txt";
             dirty = true;
         }
 
         if (state == ScreenState::GameList) {
+            if (kDown & HidNpadButton_L) {
+                // Memory search in the running game (dmnt:cht), ending in TrophyNX memory rules.
+                std::string why;
+                if (memscreen::open(targets, why)) {
+                    state = ScreenState::MemSearch;
+                } else {
+                    status_banner = why;
+                }
+                dirty = true;
+                continue;
+            }
             if (kDown & HidNpadButton_Minus) {
                 // The running game's hook: patch applied, calls, recorded achievements (dmnt:cht).
                 std::string title;
@@ -194,6 +228,39 @@ int main(int argc, char* argv[]) {
                 result_tab = 0;
                 line_scroll = 0;
                 state = ScreenState::ScanResults;
+                dirty = true;
+                continue;
+            }
+            if ((kDown & HidNpadButton_R) && !targets.empty()) {
+                // The selected game's Steam list, fetched here (as tools/fetch_steam.py does on a PC): the next
+                // analysis matches it and searches the game's strings for every entry. One exact title is taken
+                // at once; otherwise a menu lists Steam's results (and X types another name).
+                const GameTarget& t = targets[selected_idx];
+                if (!t.title_id) {
+                    status_banner = "Steam list: only for installed games (a title id names the list)";
+                } else {
+                    steam_tid = selector::titleIdHex(t.title_id);
+                    steam_game = t.title_name.empty() ? t.display_name : t.title_name;
+                    steam_term = steam::searchTerm(steam_game);
+                    ui::renderGameList(targets, selected_idx, list_scroll, "Asking Steam about \"" + steam_term + "\"...",
+                                       keywords.size(), applet_mode);
+                    std::string why;
+                    if (!steam::searchApps(steam_term, steam_apps, why)) {
+                        status_banner = "Steam list: " + why;
+                        applog::write("steam: search \"%s\": %s", steam_term.c_str(), why.c_str());
+                    } else {
+                        const int one = steam::pick(steam_term, steam_apps, why);
+                        if (one >= 0 && steamFetch(steam_apps[static_cast<size_t>(one)])) {
+                            // done: status_banner says so
+                        } else {
+                            steam_sel = one >= 0 ? static_cast<size_t>(one) : 0;
+                            steam_msg = one >= 0 ? status_banner
+                                        : steam_apps.empty() ? "No Steam game is called \"" + steam_term + "\"."
+                                                             : "Several Steam games match \"" + steam_term + "\": pick the right one.";
+                            state = ScreenState::SteamPick;
+                        }
+                    }
+                }
                 dirty = true;
                 continue;
             }
@@ -324,6 +391,20 @@ int main(int argc, char* argv[]) {
                     continue;
                 }
 
+                // PC / PS4 list of the same game (tools/fetch_steam.py, the Y fetch, or pasted), read before the
+                // analysis: every string read from main and the game's files is searched for its entries.
+                const std::string list_path = std::string(selector::kListsDir) + "/" + draft_id + ".txt";
+                reflist::List ref;
+                std::string ref_why;
+                const bool have_ref = reflist::load(list_path, ref, ref_why);
+                std::unique_ptr<reflist::Finder> ref_finder;
+                if (have_ref) ref_finder.reset(new reflist::Finder(ref));
+                std::function<void(const std::string&, const std::string&, u64)> observer;
+                if (ref_finder) {
+                    reflist::Finder* fp = ref_finder.get();
+                    observer = [fp](const std::string& s, const std::string& where, u64 off) { fp->onString(s, where, off); };
+                }
+
                 // Stage 5: Analysis for TrophyNX (engine, achievement ids, save hints, keys, symbols)
                 last_analysis = analyzer::analyze(
                     work_bin, last_nso_res,
@@ -331,7 +412,7 @@ int main(int argc, char* argv[]) {
                         ui::renderStageProgress(active_target.display_name, 5, 7,
                                                 "Analyzing for TrophyNX", what, p,
                                                 keywords.size(), applet_mode);
-                    });
+                    }, observer);
                 if (!last_analysis.success) {
                     last_error_stage = "Step 5: Analysis";
                     last_error_msg = last_analysis.error;
@@ -397,15 +478,20 @@ int main(int argc, char* argv[]) {
                 }
 
                 // PC / PS4 list of the same game (tools/fetch_steam.py, or pasted): names the drafts.
+                last_analysis.string_observer = nullptr;
                 {
-                    const std::string list_path = std::string(selector::kListsDir) + "/" + draft_id + ".txt";
-                    reflist::List ref;
-                    std::string ref_why;
-                    if (reflist::load(list_path, ref, ref_why)) {
-                        const size_t n = reflist::apply(ref, last_analysis);
-                        applog::write("reference list %s: %zu of %zu matched", ref.source.c_str(), n, ref.entries.size());
+                    if (have_ref) {
+                        const size_t n = reflist::apply(ref, last_analysis, ref_finder.get());
+                        size_t by_text = 0;
+                        for (const auto& r : last_analysis.reference) by_text += r.how == "text";
+                        applog::write("reference list %s: %zu of %zu matched (%zu by the key beside their names); "
+                                      "reverse search: %zu of %zu seen in %zu strings",
+                                      ref.source.c_str(), n, ref.entries.size(), by_text, ref_finder->entriesSeen(),
+                                      ref.entries.size(), ref_finder->strings());
                         last_analysis.notes.push_back("Reference list " + ref.source + ": " + std::to_string(n) + " of " +
-                                                      std::to_string(ref.entries.size()) + " matched (Achievements tab).");
+                                                      std::to_string(ref.entries.size()) + " matched (Achievements tab), " +
+                                                      std::to_string(ref_finder->entriesSeen()) +
+                                                      " seen somewhere in the game's strings (List tab).");
                     } else if (ref_why.rfind("no list at", 0) != 0) {
                         applog::write("reference list %s: %s", list_path.c_str(), ref_why.c_str());
                     } else {
@@ -571,6 +657,8 @@ int main(int argc, char* argv[]) {
                         }
                         if (!md_cache_note.empty() && !last_hook.ok) hook::addCheck(last_hook, "metadata cache", false, md_cache_note);
                         hook::summarize(last_hook);
+                        std::vector<u8>().swap(event_metadata);
+                        hook::verify(work_nso, last_hook);
                         for (const auto& l : last_hook.log) applog::write("hook: %s", l.c_str());
                         if (last_hook.ok) {
                             hook_game = active_target.title_name.empty() ? active_target.display_name : active_target.title_name;
@@ -654,6 +742,8 @@ int main(int argc, char* argv[]) {
                         }
                         if (!md_cache_note.empty() && !last_hook.ok) hook::addCheck(last_hook, "metadata cache", false, md_cache_note);
                         hook::summarize(last_hook);
+                        std::vector<u8>().swap(metadata);   // room for main again: the patch is checked against it
+                        hook::verify(work_nso, last_hook);
                         for (const auto& l : last_hook.log) applog::write("hook: %s", l.c_str());
                         if (last_hook.ok) {
                             hook_game = active_target.title_name.empty() ? active_target.display_name : active_target.title_name;
@@ -750,9 +840,15 @@ int main(int argc, char* argv[]) {
                             char b[256];
                             std::snprintf(b, sizeof(b),
                                           "Installed. TrophyNX's list: %zu kept, %zu added by the hook, %zu took the hook's rule, "
-                                          "%zu kept their own rule (the hook's is beside it). Restart the game.",
+                                          "%zu kept their own rule (the hook's is beside it).",
                                           ms.kept, ms.added, ms.filled, ms.beside);
                             hook_status = b;
+                            if (ms.left_out || ms.alt) {
+                                std::snprintf(b, sizeof(b), " Not in the list: %zu name(s) matching no achievement, %zu second name(s).",
+                                              ms.left_out, ms.alt);
+                                hook_status += b;
+                            }
+                            hook_status += " Restart the game.";
                         } else {
                             hook_status = "Install failed: " + err;
                         }
@@ -797,6 +893,58 @@ int main(int argc, char* argv[]) {
                 state = ScreenState::GameList;
                 dirty = true;
             }
+        } else if (state == ScreenState::MemSearch) {
+            const memscreen::Step step = memscreen::update(kDown, press_up, press_down);
+            if (step == memscreen::Step::Leave) {
+                memscreen::close();
+                state = ScreenState::GameList;
+                dirty = true;
+            } else if (step == memscreen::Step::Redraw) {
+                dirty = true;
+            }
+        } else if (state == ScreenState::SteamPick) {
+            if (!steam_apps.empty() && press_up) {
+                steam_sel = steam_sel == 0 ? steam_apps.size() - 1 : steam_sel - 1;
+                dirty = true;
+            } else if (!steam_apps.empty() && press_down) {
+                steam_sel = (steam_sel + 1) % steam_apps.size();
+                dirty = true;
+            }
+            if ((kDown & HidNpadButton_A) && !steam_apps.empty()) {
+                const steam::App& app = steam_apps[steam_sel];
+                ui::renderSteamPick(steam_game, steam_term, steam_apps, steam_sel,
+                                    "Downloading the achievements of " + app.name + "...", keywords.size(), applet_mode);
+                if (steamFetch(app)) {
+                    state = ScreenState::GameList;
+                } else {
+                    steam_msg = status_banner;   // stay: pick another one or search again
+                }
+                dirty = true;
+            } else if (kDown & HidNpadButton_X) {
+                std::string name, why;
+                if (ui::keyboard("Steam name of " + steam_game, steam_term, name, why)) {
+                    steam_term = name;
+                    ui::renderSteamPick(steam_game, steam_term, {}, 0, "Asking Steam about \"" + name + "\"...",
+                                        keywords.size(), applet_mode);
+                    std::vector<steam::App> found;
+                    if (steam::searchApps(name, found, why)) {
+                        steam_apps = found;
+                        const int exact = steam::pick(name, steam_apps, why);
+                        steam_sel = exact >= 0 ? static_cast<size_t>(exact) : 0;
+                        steam_msg = steam_apps.empty() ? "No Steam game is called \"" + name + "\"." : "";
+                    } else {
+                        steam_msg = why;
+                    }
+                    applog::write("steam: search \"%s\": %zu result(s)", name.c_str(), steam_apps.size());
+                } else {
+                    steam_msg = why;
+                }
+                dirty = true;
+            } else if (kDown & HidNpadButton_B) {
+                status_banner = "Steam list: cancelled";
+                state = ScreenState::GameList;
+                dirty = true;
+            }
         }
 
         if (dirty) {
@@ -816,6 +964,13 @@ int main(int argc, char* argv[]) {
                     ui::renderError(active_target.display_name, last_error_stage,
                                     last_error_msg, keywords.size(), applet_mode);
                     break;
+                case ScreenState::MemSearch:
+                    memscreen::render(keywords.size(), applet_mode);
+                    break;
+                case ScreenState::SteamPick:
+                    ui::renderSteamPick(steam_game, steam_term, steam_apps, steam_sel, steam_msg, keywords.size(),
+                                        applet_mode);
+                    break;
             }
             dirty = false;
         }
@@ -824,6 +979,7 @@ int main(int argc, char* argv[]) {
         svcSleepThread(16'666'667ULL);
     }
 
+    memscreen::close();
     ui::exit();
     return 0;
 }

@@ -296,7 +296,8 @@ bool idLikeParam(const std::string& name) {
 bool otherPlatform(const std::string& type) {
     const std::string t = lower(type);
     static const char* const kOther[] = {"steam", "xbox", "gdk", "ps3", "ps4", "ps5", "vita", "playstation", "psn", "gog",
-                                         "galaxy", "epic", "eos", "origin", "stadia", "uwp", "winplatform", "windows"};
+                                         "galaxy", "epic", "eos", "origin", "stadia", "uwp", "winplatform", "windows",
+                                         "orbis", "prospero", "sony", "scenp"};   // PS4 / PS5 SDK names (sceNpTrophy...)
     for (const char* p : kOther) {
         if (contains(t, p)) return true;
     }
@@ -737,16 +738,21 @@ std::vector<u32> reportCode(u64 at, const std::string& build_id_hex) {
     auto str = [&](u32 rt, u32 off) { c.push_back(0xB9000000u | ((off / 4) << 10) | (10u << 5) | rt); };   // str wT, [x10, #off]
     auto mov = [&](u32 rd, u32 v) { c.push_back(0x52800000u | (v << 5) | rd); };                           // movz wD, #v
     std::vector<std::pair<size_t, u32>> lits;   // (instruction, data word index): ldr / adr to fix up
-    c.push_back(0xA9BF07E0u);                                              // stp  x0, x1, [sp, #-16]!
+    // Horizon's kernel zeroes x8-x17 on the way back from every svc (Atmosphere's SvcHandler64): the mask (w13),
+    // the offset, the session and the game's x8 (a method's indirect result address) live on the stack across them.
+    // Frame: [sp] x0 x1, [sp+16] x8 x13 (mask), [sp+32] offset, [sp+40] session.
+    c.push_back(0xA9BD07E0u);                                              // stp  x0, x1, [sp, #-48]!
+    c.push_back(0xA90137E8u);                                              // stp  x8, x13, [sp, #16]
     const s64 page = (0 - static_cast<s64>(pc() & ~0xFFFull)) / 4096;     // adrp x10, main (offset 0)
     c.push_back(0x90000000u | ((static_cast<u32>(page) & 3) << 29) | (((static_cast<u32>(page) >> 2) & 0x7FFFF) << 5) | 10);
     c.push_back(0xCB0A012Fu);                                              // sub  x15, x9, x10: the byte's main offset
+    c.push_back(0xF90013EFu);                                              // str  x15, [sp, #32]
     lits.emplace_back(c.size(), 0);
     c.push_back(0x10000001u);                                              // adr  x1, "tnx:hook"
     c.push_back(0xD40003E1u);                                              // svc  0x1F ConnectToNamedPort
     const size_t cbnz = c.size();
     c.push_back(0x35000000u);                                              // cbnz w0, out (no port)
-    c.push_back(0x2A0103F0u);                                              // mov  w16, w1: the session
+    c.push_back(0xF90017E1u);                                              // str  x1, [sp, #40]: the session
     c.push_back(0xD53BD06Au);                                              // mrs  x10, tpidrro_el0: the IPC buffer
     mov(11, 4); str(11, 0);                                                // type 4 (request)
     mov(11, 6); c.push_back(0x72B0000Bu); str(11, 4);                      // 6 data words, special header
@@ -759,14 +765,15 @@ std::vector<u32> reportCode(u64 at, const std::string& build_id_hex) {
     c.push_back(0x1800000Bu); str(11, 28);                                 // build id 0-3
     lits.emplace_back(c.size(), 5);
     c.push_back(0x1800000Bu); str(11, 32);                                 // build id 4-7
-    str(15, 36);                                                           // offset
-    str(13, 40);                                                           // mask
-    c.push_back(0x2A1003E0u);                                              // mov  w0, w16
+    c.push_back(0xB94023EBu); str(11, 36);                                 // ldr w11, [sp, #32]: offset
+    c.push_back(0xB9401BEBu); str(11, 40);                                 // ldr w11, [sp, #24]: mask
+    c.push_back(0xF94017E0u);                                              // ldr  x0, [sp, #40]
     c.push_back(0xD4000421u);                                              // svc  0x21 SendSyncRequest
-    c.push_back(0x2A1003E0u);                                              // mov  w0, w16
+    c.push_back(0xF94017E0u);                                              // ldr  x0, [sp, #40]
     c.push_back(0xD40002C1u);                                              // svc  0x16 CloseHandle
     c[cbnz] |= (static_cast<u32>(c.size() - cbnz) & 0x7FFFF) << 5;
-    c.push_back(0xA8C107E0u);                                              // out: ldp x0, x1, [sp], #16
+    c.push_back(0xF9400BE8u);                                              // out: ldr x8, [sp, #16]
+    c.push_back(0xA8C307E0u);                                              // ldp  x0, x1, [sp], #48
     c.push_back(0xD65F03C0u);                                              // ret
     while (c.size() % 4) c.push_back(0xD503201Fu);
     const size_t data = c.size();
@@ -4143,7 +4150,24 @@ Result makeNative(const std::string& main_nso, const std::vector<std::string>& s
         return true;
     };
 
+    // Exported functions by address, for "who calls this": a call site belongs to the last function starting before it.
+    std::vector<std::pair<u64, std::string>> sym_at;
+    for (u64 o = img.dynsym; img.dynsym_size && o + 24 <= img.dynsym + img.dynsym_size; o += 24) {
+        const u32 name = img.rd32(o);
+        const u64 value = img.rd64(o + 8);
+        if ((img.mem.size() > o + 4 ? img.mem[o + 4] & 0xF : 0) != 2 || value <= img.text_off || value >= text_end ||
+            name >= img.dynstr_size)
+            continue;
+        NativeName n;
+        const std::string mangled = cstrAt(img, img.dynstr + name, 512);
+        sym_at.emplace_back(value, demangleFirst(mangled, n) ? (n.scope.empty() ? n.name : n.scope + "::" + n.name) : mangled);
+    }
+    std::sort(sym_at.begin(), sym_at.end());
+
     // 1. Exported symbols: Achievements::Unlock(int), UnlockTrophy(const char*)...
+    // Another platform's (PS4Trophy::Unlock, SteamAchievements::Set...): a port from PS4 / PS5 can keep that code with
+    // a Switch stub under it. Kept, after every other candidate, when the game calls it from a function that isn't
+    // another platform's or a sample's; one nothing calls was disabled for the Switch, and a hook there never runs.
     size_t nsyms = 0;
     for (u64 o = img.dynsym; img.dynsym_size && o + 24 <= img.dynsym + img.dynsym_size; o += 24) {
         const u32 name = img.rd32(o);
@@ -4157,9 +4181,31 @@ Result makeNative(const std::string& main_nso, const std::vector<std::string>& s
         const std::string full = n.scope.empty() ? n.name : n.scope + "::" + n.name;
         if (!analyzer::achievementWord(lower(full))) continue;
         std::string reason;
+        bool other = false;
         if (!unlockingName(n.name, n.scope, reason)) {
-            r.log.push_back("  left out " + full + ": " + reason);
-            continue;
+            if (reason != "other platform's code") {
+                r.log.push_back("  left out " + full + ": " + reason);
+                continue;
+            }
+            std::string by;
+            for (u64 site : xr.sites(value)) {
+                auto o = std::upper_bound(sym_at.begin(), sym_at.end(), std::make_pair(site, std::string("\xff")));
+                const std::string owner = o == sym_at.begin() ? std::string() : std::prev(o)->second;
+                const std::string lo = lower(owner);
+                if (otherPlatform(owner) || contains(lo, "sample") || contains(lo, "example") || contains(lo, "demo") ||
+                    contains(lo, "test"))
+                    continue;
+                by = owner.empty() ? "unnamed code" : owner;
+                break;
+            }
+            if (by.empty()) {
+                r.log.push_back("  left out " + full + ": another platform's unlock, " +
+                                (xr.sites(value).empty() ? std::string("disabled on Switch (nothing calls it)")
+                                                         : std::string("called only by other platforms' code")));
+                continue;
+            }
+            r.log.push_back("  kept " + full + ": another platform's unlock, called by " + by);
+            other = true;
         }
         // SetTrophy(int) on a results screen is a cup, not an achievement: numbers need a real unlock verb, and
         // screens / menus are UI.
@@ -4182,8 +4228,9 @@ Result makeNative(const std::string& main_nso, const std::vector<std::string>& s
         p.t.arg_register = voteRegister(img, xr.sites(value), p.kind != 'i', n.nested ? 1 : 0, p.max_value);
         p.t.method = full + (p.kind == 'i' ? "(number)" : "(name)");
         const std::string l = lower(n.name);
-        p.rank = (contains(l, "unlock") || contains(l, "award") || contains(l, "grant") || contains(l, "trigger") ? 2 : 1) +
-                 static_cast<int>(xr.sites(value).size() > 0);
+        p.rank = other ? 0
+                       : (contains(l, "unlock") || contains(l, "award") || contains(l, "grant") || contains(l, "trigger") ? 2 : 1) +
+                             static_cast<int>(xr.sites(value).size() > 0);
         r.log.push_back("candidate " + p.t.method + " at main+" + hexOf(value) + " (symbol, x" + std::to_string(p.t.arg_register) +
                         ", " + std::to_string(xr.sites(value).size()) + " call(s))");
         picks.push_back(p);
@@ -4766,6 +4813,7 @@ static bool removeHookPart(json::Value& root) {
             for (auto& a : achs->items) {
                 if (a.text("_source") == kHookSource) continue;
                 a.erase("_hook_rule");
+                a.erase("_hook_alt_rules");
                 if (const json::Value* f = a.get("_hook_filled")) {   // had no rule: back to none
                     if (f->type == json::Value::Bool && f->b) a.erase("rule");
                     a.erase("_hook_filled");
@@ -4806,10 +4854,42 @@ bool mergeList(const std::string& existing, const Result& r, const std::string& 
     std::vector<std::string> ids;
     for (const auto& a : achs->items) ids.push_back(a.text("id"));
     std::vector<json::Value> added;
+    // By name with a PC list: TrophyNX gets the list's achievements, not every name the hook knows (game literals,
+    // ids found in main, C# names: Heavenly Bodies had 158 for 25). A name that matched nothing keeps its bit.
+    // Two names for one achievement (complete_sunlight, SteamAchievement.CompleteSunlight): TrophyNX can't read
+    // "this bit or that one", so the first name's rule counts (the PC list's ids come first, and every unlock so
+    // far came from those); the others go in "_hook_alt_rules", which TrophyNX doesn't read.
+    bool only_listed = false;
+    if (r.by_name) {
+        for (const Achievement& a : r.achievements) only_listed = only_listed || (!a.display.empty() && a.name.rfind("probe_", 0) != 0);
+    }
+    std::map<std::string, json::Value*> by_display;   // matchKey(display) -> its entry, in the list or added
+    std::map<std::string, size_t> added_display;      // matchKey(display) -> index in `added`
+    auto addAlt = [&](json::Value& e, const Achievement& a) {
+        json::Value* alts = e.get("_hook_alt_rules");
+        if (!alts || !alts->isArray()) alts = &e.set("_hook_alt_rules", json::Value::array());
+        json::Value alt = hookRule(r, a);
+        alt.set("_name", json::Value::str(a.name));
+        alts->items.push_back(alt);
+        ++st.alt;
+    };
     for (const Achievement& a : r.achievements) {
         if (a.name.rfind("probe_", 0) == 0) continue;   // events file lines kept for "check the running game" only
         const std::string pretty = a.display.empty() ? analyzer::prettyAchievementName(a.name) : a.display;
         const std::string slug = analyzer::slugify(a.name);
+        const std::string dkey = only_listed && !a.display.empty() ? matchKey(a.display) : std::string();
+        if (!dkey.empty()) {
+            const auto ad = added_display.find(dkey);
+            if (ad != added_display.end()) {
+                addAlt(added[ad->second], a);
+                continue;
+            }
+            const auto bd = by_display.find(dkey);
+            if (bd != by_display.end()) {
+                addAlt(*bd->second, a);
+                continue;
+            }
+        }
         // The same achievement in the list: same id, or same name (lists usually take the PC names).
         json::Value* same = nullptr;
         for (auto& e : achs->items) {
@@ -4820,6 +4900,7 @@ bool mergeList(const std::string& existing, const Result& r, const std::string& 
             }
         }
         if (same) {
+            if (!dkey.empty()) by_display[dkey] = same;
             json::Value* rule = same->get("rule");
             if (!rule || !rule->isObject()) {   // no rule TrophyNX can use: the hook's becomes it
                 same->set("rule", hookRule(r, a));
@@ -4829,6 +4910,10 @@ bool mergeList(const std::string& existing, const Result& r, const std::string& 
                 same->set("_hook_rule", hookRule(r, a));
                 ++st.beside;
             }
+            continue;
+        }
+        if (only_listed && a.display.empty()) {
+            ++st.left_out;
             continue;
         }
         std::string id = slug;
@@ -4843,6 +4928,7 @@ bool mergeList(const std::string& existing, const Result& r, const std::string& 
         e.set("rule", hookRule(r, a));
         e.set("_source", json::Value::str(kHookSource));
         e.set("_enum_value", json::Value::num(std::to_string(a.value)));
+        if (!dkey.empty()) added_display[dkey] = added.size();
         added.push_back(e);
         ++st.added;
     }
@@ -5142,6 +5228,233 @@ bool uninstall(const Result& r, const std::string& root, const std::string& titl
     } else if (!writeFile(list, out.data(), out.size())) {
         why = "can't write " + list;
         return false;
+    }
+    return true;
+}
+
+// ---- structural check of a finished patch, and code facts for ranking ------------------------------------------
+
+namespace {
+
+bool isB(u32 w) { return (w & 0xFC000000u) == 0x14000000u; }
+bool isBl(u32 w) { return (w & 0xFC000000u) == 0x94000000u; }
+u64 branchTarget(u32 w, u64 at) { return static_cast<u64>(static_cast<s64>(at) + branchOffset(w)); }
+bool isRet(u32 w) { return (w & 0xFFFFFC1Fu) == 0xD65F0000u; }
+bool isBr(u32 w) { return (w & 0xFFFFFC1Fu) == 0xD61F0000u; }
+
+} // namespace
+
+bool verifyImage(const std::vector<u8>& mem, u64 text_off, u64 text_size, u64 ro_off, u64 end, u64 mapped, Result& r,
+                 std::vector<std::string>& problems) {
+    problems.clear();
+    if (!r.ok || r.hooks.empty()) return true;
+    const u64 code_lo = text_off, code_hi = ro_off > text_off + text_size ? ro_off : text_off + text_size;
+    auto rd = [&](const std::vector<u8>& m, u64 at) -> u32 {
+        if (at + 4 > m.size()) return 0;
+        u32 v;
+        std::memcpy(&v, &m[at], 4);
+        return v;
+    };
+    // 1. The IPS32 file: "IPS32", records {u32 BE offset (NSO header included), u16 BE size, bytes}, "EEOF".
+    const std::vector<u8>& ips = r.ips;
+    if (ips.size() < 9 || std::memcmp(ips.data(), "IPS32", 5) != 0) {
+        problems.push_back("not an IPS32 patch");
+        return false;
+    }
+    struct Rec {
+        u64 at;
+        std::vector<u8> bytes;
+    };
+    std::vector<Rec> recs;
+    size_t p = 5;
+    bool eof = false;
+    while (p + 4 <= ips.size()) {
+        if (std::memcmp(&ips[p], "EEOF", 4) == 0 && p + 4 == ips.size()) {
+            eof = true;
+            break;
+        }
+        if (p + 6 > ips.size()) break;
+        const u64 off = (static_cast<u64>(ips[p]) << 24) | (static_cast<u64>(ips[p + 1]) << 16) |
+                        (static_cast<u64>(ips[p + 2]) << 8) | ips[p + 3];
+        const size_t n = (static_cast<size_t>(ips[p + 4]) << 8) | ips[p + 5];
+        p += 6;
+        if (n == 0 || p + n > ips.size() || off < 0x100) {
+            problems.push_back("malformed IPS record at byte " + std::to_string(p - 6));
+            return false;
+        }
+        recs.push_back({off - 0x100, std::vector<u8>(ips.begin() + static_cast<long>(p), ips.begin() + static_cast<long>(p + n))});
+        p += n;
+    }
+    if (!eof) {
+        problems.push_back("IPS patch has no EEOF end marker");
+        return false;
+    }
+    // 2. Every record in the code segment; overlapping records must agree.
+    std::vector<u8> patched(mem.begin(), mem.begin() + static_cast<long>(std::min<u64>(mem.size(), code_hi)));
+    if (patched.size() < code_hi) patched.resize(code_hi, 0);
+    std::vector<std::pair<u64, u64>> spans;
+    for (const Rec& x : recs) {
+        if (x.at < code_lo || x.at + x.bytes.size() > code_hi) {
+            problems.push_back("record at " + hexOf(x.at) + " (" + std::to_string(x.bytes.size()) + " bytes) is outside main's code (" +
+                               hexOf(code_lo) + "-" + hexOf(code_hi) + ")");
+            continue;
+        }
+        if (x.at % 4) problems.push_back("record at " + hexOf(x.at) + " is not instruction-aligned");
+        for (const auto& s : spans) {
+            if (x.at < s.second && s.first < x.at + x.bytes.size()) {
+                const u64 lo = std::max(x.at, s.first), hi = std::min<u64>(x.at + x.bytes.size(), s.second);
+                if (std::memcmp(&patched[lo], &x.bytes[lo - x.at], hi - lo) != 0) {
+                    problems.push_back("records at " + hexOf(s.first) + " and " + hexOf(x.at) + " overlap with different bytes");
+                }
+            }
+        }
+        spans.emplace_back(x.at, x.at + x.bytes.size());
+        std::memcpy(&patched[x.at], x.bytes.data(), x.bytes.size());
+    }
+    // Every patched unconditional branch / call lands in code.
+    for (const Rec& x : recs) {
+        for (size_t k = 0; k + 4 <= x.bytes.size(); k += 4) {
+            const u64 at = x.at + k;
+            const u32 w = rd(patched, at);
+            if ((isB(w) || isBl(w)) && x.bytes.size() == 4) {
+                const u64 t = branchTarget(w, at);
+                if (t < code_lo || t >= code_hi) problems.push_back("patched branch at " + hexOf(at) + " leaves main's code (" + hexOf(t) + ")");
+            }
+        }
+    }
+    // 3. Each hook: same build (the moved instruction is still there), entry = b to its cave, cave leads back.
+    std::set<u64> sites;
+    for (const Target& t : r.hooks) {
+        const std::string who = t.method + " at " + hexOf(t.address);
+        if (!sites.insert(t.address).second) problems.push_back(who + ": hooked twice");
+        if (t.address < text_off || t.address + 4 > text_off + text_size) {
+            problems.push_back(who + ": not in .text");
+            continue;
+        }
+        if (rd(mem, t.address) != t.first_instruction) {
+            problems.push_back(who + ": main has " + hexOf(rd(mem, t.address)) + " there, the hook moved " + hexOf(t.first_instruction) +
+                               " (another build?)");
+        }
+        const u32 entry = rd(patched, t.address);
+        if (!isB(entry)) {
+            problems.push_back(who + ": its entry is not patched into a branch");
+            continue;
+        }
+        const u64 cave = branchTarget(entry, t.address);
+        if (t.cave && cave != t.cave) problems.push_back(who + ": branches to " + hexOf(cave) + ", its cave is " + hexOf(t.cave));
+        bool covered = false;
+        for (const auto& s : spans) covered = covered || (cave >= s.first && cave < s.second);
+        if (!covered) {
+            problems.push_back(who + ": its cave at " + hexOf(cave) + " is not written by the patch");
+            continue;
+        }
+        // The way back: a b to the next instruction; or, for a moved ret / b / br, that control flow in the cave.
+        const u32 f = t.first_instruction;
+        bool back = false;
+        for (u64 a = cave; a + 4 <= code_hi && a < cave + 4 * 512 && !back; a += 4) {
+            const u32 w = rd(patched, a);
+            if (isB(w) && branchTarget(w, a) == t.address + 4) back = true;
+            else if (isRet(f) && isRet(w)) back = true;
+            else if (isB(f) && isB(w) && branchTarget(w, a) == branchTarget(f, t.address)) back = true;
+            else if (isBr(f) && w == f) back = true;
+        }
+        if (!back) problems.push_back(who + ": no way back from its cave to " + hexOf(t.address + 4));
+    }
+    // 4. Memory: counter and bits in the free bytes after .bss, up to the page end.
+    u64 nbits = 0;
+    if (r.record) {
+        nbits = r.hooks.size() * 8;
+    } else {
+        for (size_t i = 0; i < r.achievements.size(); ++i) {
+            const u64 v = r.by_name ? i : static_cast<u64>(std::max<s64>(0, r.achievements[i].value));
+            nbits = std::max(nbits, v + 1);
+        }
+    }
+    if (r.counter && (r.counter < end || r.counter + 4 > mapped)) {
+        problems.push_back("counter at " + hexOf(r.counter) + " is outside the free bytes after .bss (" + hexOf(end) + "-" + hexOf(mapped) + ")");
+    }
+    if (r.bits < end || r.bits + (nbits + 7) / 8 > mapped) {
+        problems.push_back("bits at " + hexOf(r.bits) + " (" + std::to_string((nbits + 7) / 8) + " bytes) are outside the free bytes after .bss (" +
+                           hexOf(end) + "-" + hexOf(mapped) + ")");
+    }
+    return problems.empty();
+}
+
+bool verify(const std::string& main_nso, Result& r) {
+    if (!r.ok || r.hooks.empty()) return true;
+    Image img;
+    std::string why;
+    std::vector<std::string> problems;
+    if (!loadImage(main_nso, img, why)) {
+        problems.push_back("main: " + why);
+    } else {
+        verifyImage(img.mem, img.text_off, img.text_size, img.ro_off, img.end, img.mapped, r, problems);
+    }
+    std::string detail;
+    for (size_t i = 0; i < problems.size() && i < 3; ++i) detail += (i ? "; " : "") + problems[i];
+    if (problems.size() > 3) detail += "; " + std::to_string(problems.size() - 3) + " more";
+    if (problems.empty()) {
+        addCheck(r, "patch structure", true,
+                 std::to_string(r.hooks.size()) + " hook(s): entries, caves, way back, bounds and memory checked against build " +
+                     r.build_id.substr(0, 16));
+        return true;
+    }
+    addCheck(r, "patch structure", false, detail);
+    for (const auto& x : problems) r.log.push_back("patch check: " + x);
+    r.ok = false;
+    r.why = "the patch failed its structural check (" + problems[0] + "): not offered for install";
+    return false;
+}
+
+bool codeFacts(const std::string& main_nso, const std::vector<u64>& addresses, std::vector<CodeFacts>& out, std::string& why) {
+    out.clear();
+    Image img;
+    if (!loadImage(main_nso, img, why)) return false;
+    const u64 lo = img.text_off, hi = img.text_off + img.text_size;
+    std::map<u64, size_t> want;
+    for (size_t i = 0; i < addresses.size(); ++i) {
+        CodeFacts f;
+        f.address = addresses[i];
+        f.in_text = f.address >= lo && f.address + 4 <= hi;
+        out.push_back(f);
+        if (f.in_text) want.emplace(f.address, i);
+    }
+    if (want.empty()) return true;
+    // Incoming: one pass over .text (b / bl) and the relocated pointers.
+    for (u64 a = lo; a + 4 <= hi; a += 4) {
+        const u32 w = img.rd32(a);
+        if (!isB(w) && !isBl(w)) continue;
+        const auto it = want.find(branchTarget(w, a));
+        if (it == want.end()) continue;
+        CodeFacts& f = out[it->second];
+        if (isB(w)) {
+            ++f.tail_calls;
+            continue;
+        }
+        ++f.direct_calls;
+        const u32 n = img.rd32(a + 4);
+        const bool cb = ((n & 0x7E000000u) == 0x34000000u || (n & 0x7E000000u) == 0x36000000u) && (n & 31) == 0;   // cbz/cbnz/tbz/tbnz x0
+        const bool cmp = (n & 0x1Fu) == 31 && ((n >> 5) & 31) == 0 &&
+                         ((n & 0x7F000000u) == 0x71000000u || (n & 0x7F000000u) == 0x72000000u || (n & 0x7F200000u) == 0x6A000000u);   // cmp/tst w0
+        f.tested_after += cb || cmp;
+    }
+    for (const auto& rel : img.relative) {
+        const auto it = want.find(rel.second);
+        if (it != want.end() && rel.first >= img.data_off) ++out[it->second].pointers;
+    }
+    // The body: up to the first ret.
+    for (auto& f : out) {
+        if (!f.in_text) continue;
+        f.first = img.rd32(f.address);
+        f.tail = isB(f.first);
+        const u32 second = img.rd32(f.address + 4);
+        f.stub = isRet(f.first) || ((f.first & 0x7F800000u) == 0x52800000u && (f.first & 31) == 0 && isRet(second));   // movz w0/x0, #imm; ret
+        for (u64 a = f.address; a + 4 <= hi && f.length < 4096; a += 4) {
+            const u32 w = img.rd32(a);
+            ++f.length;
+            if (isBl(w)) ++f.calls_out;
+            if (isRet(w)) break;
+        }
     }
     return true;
 }

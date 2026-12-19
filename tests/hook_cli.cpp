@@ -130,6 +130,7 @@ int main(int argc, char** argv) {
         }
     }
     hook::summarize(r);
+    hook::verify(argv[1], r);   // a patch that fails its structural check is "no hook" (corpus.sh: a regression)
     for (const auto& l : r.log) std::printf("%s\n", l.c_str());
     if (!r.ok) {
         std::printf("no hook: %s\n", r.why.c_str());

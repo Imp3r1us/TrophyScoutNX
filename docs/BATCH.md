@@ -138,7 +138,7 @@ a problem found there is added to the report's `errors`.
 | `engine` | `names[]`, `evidence[]` (engine, evidence string, from main / game files), `confidence`, `reader_guess`, `reader_reason` |
 | `resources` | `executables[]` (path, format, build id, segments, bss), `metadata[]` (path, source, version, types, methods, images), `symbols` (total, imported, exported functions, stripped), `game_files`, `game_files_notes`, `features`, `engine_notes`, `finding_counts` |
 | `findings[]` | `kind` (enum, symbol, achievement_text, save_hint), `text`, `ref` (offset / address / file), `basis` |
-| `external_lists` | `sources[]` (provider, path, source, url, retrieved, tid, title, appid, entries, signals, id_overlap, status, why), `accepted`, `definitions[]` (merged: id, name, desc, hidden, normalized, sources), `matched_in_game`, `note` |
+| `external_lists` | `sources[]` (provider, path, source, url, retrieved, tid, title, appid, entries, signals, id_overlap, status, why), `accepted`, `definitions[]` (merged: id, name, desc, hidden, normalized, sources), `matched_in_game`, `note`, `reverse_search` (strings_read, entries_seen, `entries[]`: id, name, matched, how, game_key, seen, `sightings[]` of kind / where / offset / text / beside) |
 | `achievements[]` | candidates: `id`, `name`, `desc` (original text), `statuses[]`, `evidence[]` (basis, what, ref), `sources[]` |
 | `hooks[]` | `finder`, `ok`, `why`, `basis` (always heuristic), `enum`, `by_name`, `record`, `build`, `achievements`, `checks[]`, `targets[]` (method, address, register, first instruction), `targets_total`, `log[]`, `package` |
 | `save_analysis` | `snapshots[]`, `files[]` (path, format, limitation, snapshots, fields_total, `fields[]`), `warnings`, `promising_fields`, `summary` |
@@ -178,6 +178,17 @@ A candidate holds a **set** of statuses; there is no single success flag.
 
 `validate()` refuses a report with an unknown status, a `tested_on_pc` / `validated_on_switch` without a matching
 passing record, or one without `generated`.
+
+### Hook checks and function candidates (hook stage v2)
+
+- Before a hook package is written, `hook::verify` checks the patch against the exact main: IPS format, records inside main's
+  code segment, the moved instruction still at each hooked entry (same build), entry branch to its own cave, a way back from the
+  cave, patched branches landing in code, counter and bits in the free bytes after `.bss`. A patch that fails is refused: the
+  hook entry has `ok: false` and the check `patch structure` says why. A generated or verified patch is still not a working
+  achievement: only a validation record says that.
+- `hooks[].function_candidates`: every function the finder looked at, ranked: `role`, `state` (how main reaches it), `code`
+  (direct / tail calls, pointers, callers testing the result, empty body), `evidence` (weighted lines; the score is their sum),
+  `confidence` (high / medium / low / none, static evidence only; a name alone is at most low), `risks`, `next_action`.
 
 ## External achievement lists
 

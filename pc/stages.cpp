@@ -1,5 +1,6 @@
 #include "stages.h"
 
+#include "discovery.h"
 #include "engines.h"
 #include "il2cpp.h"
 #include "json.h"
@@ -230,7 +231,50 @@ bool runLists(Context& c, std::string& res) {
         srcs.items.push_back(x);
         if (s.status == "ambiguous") c.r.warnings.push_back("ambiguous external list " + s.path + ": " + s.why);
     }
-    if (!c.lists.combined.entries.empty()) matched = reflist::apply(c.lists.combined, c.a);
+    if (!c.lists.combined.entries.empty()) {
+        // Reverse search: the strings of main and romfs/ read again, each searched for the list's ids / names /
+        // descriptions (the list is only known now, after main named the game's ids).
+        reflist::Finder finder(c.lists.combined);
+        auto observe = [&finder](const std::string& s, const std::string& where, u64 off) { finder.onString(s, where, off); };
+        const std::string bin = c.game_out + "/work/main.reverse.bin";
+        const NsoDecompressResult layout = nso::parseAndDecompressNso(c.g.main_path, bin);
+        if (layout.success) {
+            Analysis again = analyzer::analyze(bin, layout, nullptr, observe);
+            if (!c.g.romfs_dir.empty()) {
+                const GameFiles gf = folderGameFiles(c.g.romfs_dir);
+                if (!gf.files.empty()) engines::scanGameFiles(gf, again, nullptr, "");
+            }
+        }
+        std::remove(bin.c_str());
+        matched = reflist::apply(c.lists.combined, c.a, layout.success ? &finder : nullptr);
+        json::Value rs = json::Value::object();
+        rs.set("strings_read", jnum(static_cast<long long>(finder.strings())));
+        rs.set("entries_seen", jnum(static_cast<long long>(finder.entriesSeen())));
+        json::Value per = json::Value::array();
+        for (const auto& r : c.a.reference) {
+            json::Value x = json::Value::object();
+            x.set("id", jstr(r.id));
+            x.set("name", jstr(r.name));
+            x.set("matched", jstr(r.found));
+            x.set("how", jstr(r.how));
+            x.set("game_key", jstr(r.key));
+            x.set("seen", jnum(static_cast<long long>(r.seen_count)));
+            json::Value where = json::Value::array();
+            for (const auto& y : r.seen) {
+                json::Value z = json::Value::object();
+                z.set("kind", jstr(y.kind));
+                z.set("where", jstr(y.where));
+                z.set("offset", jnum(static_cast<long long>(y.offset)));
+                z.set("text", jstr(y.text));
+                z.set("beside", jstr(y.beside));
+                where.items.push_back(z);
+            }
+            x.set("sightings", where);
+            per.items.push_back(x);
+        }
+        rs.set("entries", per);
+        c.r.external_lists.set("reverse_search", rs);
+    }
     json::Value defs = json::Value::array();
     for (const auto& m : c.lists.merged) {
         json::Value x = json::Value::object();
@@ -381,6 +425,7 @@ bool runHook(Context& c, std::string& res) {
     c.hook_tried = true;
     nameHook(c, finder == "gamemaker-events" || finder == "gamemaker-record");
     hook::summarize(c.hook);
+    hook::verify(c.g.main_path, c.hook);   // a patch that fails its structural check is never packaged
 
     json::Value h = json::Value::object();
     h.set("finder", jstr(finder));
@@ -417,6 +462,23 @@ bool runHook(Context& c, std::string& res) {
     h.set("targets_total", jnum(static_cast<long long>(c.hook.hooks.size())));
     std::vector<std::string> log(c.hook.log.begin(), c.hook.log.begin() + std::min<size_t>(c.hook.log.size(), 200));
     h.set("log", jstrs(log));
+    // Every function the finder looked at, with code facts and explained evidence (discovery.h).
+    {
+        std::vector<discovery::FunctionCandidate> fc = discovery::fromResult(c.hook);
+        std::vector<u64> addrs;
+        for (const auto& x : fc) {
+            if (x.address) addrs.push_back(x.address);
+        }
+        std::vector<hook::CodeFacts> facts;
+        std::string fwhy;
+        if (!addrs.empty() && hook::codeFacts(c.g.main_path, addrs, facts, fwhy)) discovery::addFacts(fc, facts);
+        size_t matched = 0;
+        for (const auto& a : c.hook.achievements) {
+            for (const auto& x : c.a.reference) matched += x.how == "id" && (x.found == a.name || x.id == a.name);
+        }
+        discovery::rank(fc, c.hook, matched);
+        h.set("function_candidates", discovery::toJson(fc));
+    }
     if (c.hook.ok) {
         const std::string pkg = c.game_out + "/hook";
         std::string why;
@@ -933,7 +995,7 @@ const std::vector<Stage>& registry() {
         {"unreal_reflection", 1, "main (Unreal) -> achievement UENUMs (hook::unrealAchievementEnums)", preUnreal, runUnreal},
         {"reference_lists", 1, "list providers -> accepted / ambiguous / rejected lists, merged definitions (reflist)", preLists, runLists},
         {"gamemaker_events", 1, "events file -> event hooks or recording request (hook::parseEvents)", preGameMaker, runGameMaker},
-        {"hook", 1, "main + metadata / events / ids -> hook candidate, checks, package (hook::make*, as main.cpp chooses)", preHook, runHook},
+        {"hook", 2, "main + metadata / events / ids -> hook candidate, checks, package (hook::make*, as main.cpp chooses)", preHook, runHook},
         {"save_snapshots", 1, "saves/<snapshot>/ -> changing fields, categories, correlations (pc/saves)", preSaves, runSaves},
         {"candidates", 1, "all of the above -> engine confidence, resources, findings, achievement candidates", preCandidates, runCandidates},
         {"draft", 1, "analysis -> drafts/<id>.json + provenance, schema checks (analyzer::writeTrophyDraft)", preDraft, runDraft},

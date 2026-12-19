@@ -5,9 +5,9 @@ set -e
 out=$(mktemp -d)
 python3 tests/make_test_nso.py "$out/test.nso"
 g++ -std=gnu++17 -fno-exceptions -fno-rtti -Wall -Wextra -O1 -Isource \
-    tests/host_test.cpp tests/nca_test.cpp tests/engines_test.cpp tests/hook_test.cpp tests/reflist_test.cpp tests/il2cpp_test.cpp tests/crypto_host.cpp \
+    tests/host_test.cpp tests/nca_test.cpp tests/engines_test.cpp tests/hook_test.cpp tests/reflist_test.cpp tests/steam_test.cpp tests/memsearch_test.cpp tests/il2cpp_test.cpp tests/discovery_test.cpp tests/crypto_host.cpp \
     source/nso.cpp source/scanner.cpp source/analyzer.cpp source/keys.cpp source/nca.cpp \
-    source/romfs.cpp source/engines.cpp source/il2cpp.cpp source/hook.cpp source/json.cpp source/reflist.cpp -o "$out/host_test"
+    source/romfs.cpp source/engines.cpp source/il2cpp.cpp source/hook.cpp source/json.cpp source/reflist.cpp source/steam.cpp source/memsearch.cpp source/discovery.cpp source/observe.cpp -o "$out/host_test"
 "$out/host_test" "$out"
 
 # NACP names ([21.0.0+] Deflate-compressed titles): zlib's header from the Switch portlibs, the host's libz.
@@ -19,7 +19,7 @@ g++ -std=gnu++17 -Wall -Wextra -O1 -Isource -idirafter /opt/devkitpro/portlibs/s
 g++ -std=gnu++17 -fno-exceptions -fno-rtti -Wall -Wextra -O1 -Isource -Ipc \
     tests/batch_test.cpp pc/batch.cpp pc/stages.cpp pc/report.cpp pc/discover.cpp pc/providers.cpp pc/saves.cpp \
     source/nso.cpp source/analyzer.cpp source/engines.cpp source/romfs.cpp source/il2cpp.cpp source/hook.cpp \
-    source/json.cpp source/reflist.cpp -o "$out/batch_test"
+    source/json.cpp source/reflist.cpp source/discovery.cpp source/observe.cpp -o "$out/batch_test"
 "$out/batch_test" "$out" "$out/test.nso"
 python3 tests/make_batch_fixture.py "$out/test.nso" "$out/fx"
 SCOUT_BATCH_BIN="$out/scout_batch" sh tools/batch.sh --stages > /dev/null

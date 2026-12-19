@@ -85,6 +85,8 @@ struct MergeStats {
     size_t added = 0;    // new, with the hook's rule
     size_t filled = 0;   // had no rule, took the hook's
     size_t beside = 0;   // kept their rule, the hook's beside it
+    size_t left_out = 0; // by name, with a PC list: names that matched none of its achievements (their bit stays)
+    size_t alt = 0;      // by name: a second name for an achievement already there ("_hook_alt_rules", not read)
 };
 bool mergeList(const std::string& existing, const Result& r, const std::string& title_id, const std::string& game_name,
                std::string& out, MergeStats& st, std::string& why);
@@ -212,5 +214,34 @@ inline u32 tstMask(u32 old_reg) { return 0x6A000000u | (13u << 16) | (old_reg <<
 
 // Appends to the cave `c` (at `cave`) the instruction found at `from`, rebuilt for its new place, and `b back`.
 void appendMoved(std::vector<u32>& c, u64 cave, u32 instruction, u64 from, u64 back);
+
+// Structural check of a finished hook against the exact main it was made for, independent of the finder that
+// made it: the IPS parses, every record lies in main's code segment (.text and the room up to .rodata) and none
+// overlaps another with different bytes, each hooked function still starts with the instruction the hook moved (same
+// build), its entry becomes a `b` to its own cave, the cave leads back (a `b` to the next instruction, or the moved
+// control flow), every patched `b` lands in code, and the counter and bits sit in the free bytes after .bss.
+// Adds the check "patch structure"; on any failure the hook is refused (ok = false, why says the first problem):
+// an unverifiable patch is never offered as installable. Returns the check's result (true when there is no hook).
+bool verify(const std::string& main_nso, Result& r);
+// The same on an already decompressed image (tests): mem = main from offset 0, text/ro/end/mapped as loadImage.
+bool verifyImage(const std::vector<u8>& mem, u64 text_off, u64 text_size, u64 ro_off, u64 end, u64 mapped, Result& r,
+                 std::vector<std::string>& problems);
+
+// What main's code says about a function, for ranking candidates (discovery.h): how it is reached and whether
+// it does anything. Read-only, any engine.
+struct CodeFacts {
+    u64 address = 0;
+    bool in_text = false;       // inside .text
+    u32 first = 0;              // first instruction
+    bool stub = false;          // a bare ret, or "mov w0, #imm; ret" (emptied on this port)
+    bool tail = false;          // starts with a b (a thunk / tail call)
+    u32 length = 0;             // instructions up to the first ret (capped at 4096)
+    u32 calls_out = 0;          // bl in that body
+    u32 direct_calls = 0;       // bl to it
+    u32 tail_calls = 0;         // b to it
+    u32 pointers = 0;           // relocated pointers to it (method tables, vtables, delegates)
+    u32 tested_after = 0;       // bl sites followed at once by a test of w0 / x0 (cbz, tbz, cmp): a query's callers
+};
+bool codeFacts(const std::string& main_nso, const std::vector<u64>& addresses, std::vector<CodeFacts>& out, std::string& why);
 
 } // namespace hook

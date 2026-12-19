@@ -5,7 +5,8 @@
 // A game is a folder holding its main (main_copy.nso as TrophyScout copies it to work/<TID>/, or main, main.nso,
 // exefs/main) and, optionally: global-metadata.dat, global-metadata.mem.dat + .mem.build (the memory copy and the
 // build it belongs to), romfs/ (extracted game files), control.nacp, info.txt (title: / version: / title_id: /
-// steam_appid: lines), list.txt (reference list), events.txt (GameMaker), saves/<snapshot>/ and validation.txt.
+// steam_appid: lines), list.txt (reference list), events.txt (GameMaker), saves/<snapshot>/, validation.txt, and from a
+// recording on the console: hook.txt (the installed hook's description) and observations.txt (labelled checks, observe.h).
 // The input folder is either one such folder or a folder of them (switch-output/work/ works as is).
 #include "types.h"
 
@@ -29,6 +30,7 @@ struct GameInput {
     std::string main_path, main_format;   // format: nso, nro, elf, nca, unknown, missing
     std::string metadata_path, metadata_mem_path, metadata_mem_build;
     std::string romfs_dir, nacp_path, info_path, events_path, validation_path, saves_dir;
+    std::string observations_path, hook_info_path;   // recording checks from the console, and the hook they belong to
     std::vector<std::string> list_paths;  // reference lists in the game's folder
 
     bool eligible = false;
