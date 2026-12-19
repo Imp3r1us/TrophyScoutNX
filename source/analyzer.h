@@ -41,12 +41,25 @@ struct AchievementEnum {
     std::vector<EnumMember> members;
 };
 
+// Where a reference achievement's id, name or description shows up among the strings the analysis read
+// (main, UTF-16 literals, the game's files): the reverse search (reflist::Finder).
+struct RefSighting {
+    std::string kind;        // "id", "id~" (same words), "name", "desc"
+    std::string text;        // the string it was in (cut to 120)
+    std::string where;       // ".rodata", "romfs:/Data/loc/en.json"...
+    u64 offset = 0;          // in main's file / in that file (0 when unknown)
+    std::string beside;      // the identifier next to a name / description (its localisation key), if any
+};
+
 // An achievement of the same game on PC / PS4 (reference list), and what it matched in the Switch code.
 struct RefAchievement {
     std::string id, name, desc;
     bool hidden = false;
     std::string found;       // enum member / id it matched, empty = not found in the Switch code
-    std::string how;         // "id", "name", "guess"
+    std::string how;         // "id", "name", "guess", "number", "text" (by the key beside its name in the game's files)
+    std::vector<RefSighting> seen;   // first sightings (at most reflist::kMaxSightings)
+    size_t seen_count = 0;           // all of them
+    std::string key;                 // the game's own key for it, from the identifiers beside its name / description
 };
 
 struct Analysis {
@@ -69,6 +82,9 @@ struct Analysis {
     std::vector<AchievementEnum> achievement_enums; // complete lists, with each trophy's number
     std::string reference_source;                 // "Steam 1497440 COCOON", empty = no reference list
     std::vector<RefAchievement> reference;
+    // Called with every string read (main and the game's files) while set: the reverse search of a reference
+    // list (reflist::Finder). Cleared once the list is applied.
+    std::function<void(const std::string& s, const std::string& where, u64 offset)> string_observer;
 
     std::vector<std::string> game_files;          // game files worth a look (achievement / save / stats names)
     std::vector<std::string> game_files_notes;    // what was read from the game's files, or why not
@@ -110,9 +126,11 @@ private:
 // (Re)computes reader_guess, reader_reason and the notes from what was found.
 void guessReader(Analysis& a);
 
+// observer: see Analysis::string_observer (kept in the result, for the game's files).
 Analysis analyze(const std::string& decompressed_bin_path,
                  const NsoDecompressResult& layout,
-                 const std::function<void(double progress_01, const std::string& what)>& progress_cb = nullptr);
+                 const std::function<void(double progress_01, const std::string& what)>& progress_cb = nullptr,
+                 std::function<void(const std::string&, const std::string&, u64)> observer = nullptr);
 
 // Plain-text report of everything found.
 bool writeReport(const std::string& path,

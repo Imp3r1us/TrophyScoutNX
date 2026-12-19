@@ -24,7 +24,7 @@ INCLUDES	:= source
 
 APP_TITLE	:= TrophyScout
 APP_AUTHOR	:= TrophyScout (test build)
-APP_VERSION	:=	0.15.21
+APP_VERSION	:=	0.16.6
 
 #---------------------------------------------------------------------------------
 # options for code generation
@@ -41,7 +41,7 @@ CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++17
 ASFLAGS		:= -g $(ARCH)
 LDFLAGS		= -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
 
-LIBS		:= -lz -lnx
+LIBS		:= -lcurl -lz -lnx
 
 # Optional: build with USE_SYSTEM_LZ4=1 if switch-lz4 portlib is installed
 ifeq ($(USE_SYSTEM_LZ4),1)

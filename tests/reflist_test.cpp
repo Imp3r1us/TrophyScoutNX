@@ -123,6 +123,53 @@ int runReflistTests() {
         RCHECK(k && k->name == "Robbin' Who?" && k->how == "number");
     }
 
+    // Reverse search: the list's ids / names / descriptions in any string, keys beside them, linking by key.
+    {
+        RCHECK(reflist::normalise("Don't Hang Up!") == " don t hang up ");
+        RCHECK(reflist::normalise("ACH_ClkMoon4") == " ach clk moon 4 ");
+        RCHECK(reflist::stripKeySuffix("STR_NOHIT_DESC") == "nohit");
+        RCHECK(reflist::stripKeySuffix("achievements.boss_rush.title") == "achievements_boss_rush");
+        RCHECK(reflist::keyBeside("{\"id\": \"ACH_BOSS\", \"name\": \"Boss Rush\"}", "") == "ACH_BOSS");
+        RCHECK(reflist::keyBeside("Boss Rush", "TROPHY_17_TITLE") == "TROPHY_17_TITLE");
+        RCHECK(reflist::keyBeside("Boss Rush", "Defeat them all") == "");
+
+        reflist::List l;
+        std::string why;
+        RCHECK(reflist::parse("ACH_BOSS_RUSH | Boss Rush Champion | Defeat every boss in a row\n"
+                              "ACH_SECRET | Untouchable | Finish without taking damage\n"
+                              "ACH_HERO | Hero | Save them\n", l, why));
+        reflist::Finder f(l);
+        f.onString("SetFlag ACH_BOSS_RUSH now", ".rodata", 0x10);
+        f.onString("ACH_BOSS_RUSH_2", ".rodata", 0x20);                  // another achievement: not this one
+        f.onString("achievementBossRush", ".rodata", 0x30);              // same words
+        f.onString("TROPHY_17_TITLE", "romfs:/loc.bin", 0);
+        f.onString("Boss Rush Champion", "romfs:/loc.bin", 16);           // its key is the string before
+        f.onString("Finish without taking damage!", "romfs:/loc.bin", 40);
+        f.onString("STR_NOHIT_DESC", "romfs:/loc.bin", 80);              // ... or the one after
+        f.onString("Hero", "romfs:/loc.bin", 96);                        // too short a name to search
+        f.onString("_IsUserSecret", ".rodata", 0x40);                    // a one-word id only as a whole string
+        f.onString("ACH_SECRET_%02d", ".rodata", 0x50);                  // a format
+        f.onString("EffectUntouchableSea", ".rodata", 0x60);             // a name inside an identifier
+        f.onString("Item.UntouchableBlade, Assembly", ".rodata", 0x64);  // ... or a word of one
+        f.onString("Finish without taking damage, then explain to the user why the destination array has no room", ".rodata", 0x68);
+        RCHECK(f.count(0) == 3 && f.sightings(0)[0].kind == "id" && f.sightings(0)[1].kind == "id~");
+        RCHECK(f.sightings(0).size() == 3 && f.sightings(0)[2].kind == "name" && f.sightings(0)[2].beside == "TROPHY_17_TITLE");
+        RCHECK(f.count(1) == 1 && f.sightings(1)[0].kind == "desc" && f.sightings(1)[0].beside == "STR_NOHIT_DESC");
+        RCHECK(f.count(2) == 0 && f.entriesSeen() == 2 && f.strings() == 13);
+        f.onString("secret", ".rodata", 0x70);                           // ... and as one
+        RCHECK(f.count(1) == 2 && f.sightings(1)[1].kind == "id~");
+
+        Analysis a;
+        AchievementEnum e;
+        e.name = "Trophy";
+        e.members = {EnumMember{"BossRush", 0}, EnumMember{"NoHit", 1}};
+        a.achievement_enums.push_back(e);
+        RCHECK(reflist::apply(l, a, &f) == 2);
+        RCHECK(a.reference[0].found == "BossRush" && a.reference[0].how == "id" && a.reference[0].seen_count == 3);
+        RCHECK(a.reference[1].found == "NoHit" && a.reference[1].how == "text" && a.reference[1].key == "STR_NOHIT_DESC");
+        RCHECK(a.reference[2].found.empty() && a.reference[2].seen.empty());
+    }
+
     std::printf(g_fail ? "reflist: %d FAILURE(S)\n" : "reflist: all checks passed\n", g_fail);
     return g_fail;
 }

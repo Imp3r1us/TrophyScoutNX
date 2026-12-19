@@ -81,7 +81,24 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "%s\n", why.c_str());
                 return 1;
             }
-            std::printf("%s: %zu of %zu matched\n", l.source.c_str(), reflist::apply(l, a), l.entries.size());
+            // Reverse search: main's strings read again with the list known.
+            reflist::Finder finder(l);
+            const std::string bin2 = out + "/" + tid + "_main_rev.bin";
+            const NsoDecompressResult lay2 = nso::parseAndDecompressNso(argv[1], bin2);
+            if (lay2.success) {
+                analyzer::analyze(bin2, lay2, nullptr,
+                                  [&finder](const std::string& s, const std::string& w, u64 o) { finder.onString(s, w, o); });
+            }
+            std::remove(bin2.c_str());
+            for (int k = 4; k + 1 < argc; k += 2) {   // and the metadata's names / literals, as the console reads them
+                if (std::string(argv[k]) != "--meta") continue;
+                std::string mwhy;
+                for (const auto& ms : engines::il2cppStrings(readAll(argv[k + 1]), mwhy)) {
+                    finder.onString(ms, "romfs:global-metadata.dat", 0);
+                }
+            }
+            std::printf("%s: %zu of %zu matched, %zu seen in main's strings\n", l.source.c_str(),
+                        reflist::apply(l, a, lay2.success ? &finder : nullptr), l.entries.size(), finder.entriesSeen());
         }
     }
     std::string err;

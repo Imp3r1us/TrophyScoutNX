@@ -6,9 +6,9 @@
 010017A0128C4000|nolist|app|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
 010017A0128C4000|list|app|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
 010017A0128C4000|nolist|record|none|nothing to record (no native functions named like events) or no free memory after .bss
-01001A500E8B4000|nolist|app|hook: 29 names (System.String)|0x2D1060 w0 0x364350 w0 0x364620 w0 0x7BC360 w0
+01001A500E8B4000|nolist|app|hook: 29 names (System.String)|0x2D1060 w0 0x364350 w0 0x364620 w0 0x7BC160 w0 0x7BC360 w0
 01001A500E8B4000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
-01001A500E8B4000|list|app|hook: 11 names (System.String)|0x2D1060 w0 0x364350 w0 0x364620 w0 0x7BC360 w0
+01001A500E8B4000|list|app|hook: 11 names (System.String)|0x2D1060 w0 0x364350 w0 0x364620 w0 0x7BC160 w0 0x7BC360 w0
 01001A500E8B4000|list|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
 01001A500E8B4000|nolist|record|hook: 135 functions|Achievement.CompleteAchievement,WeaponAchievement.PrimaryKill...
 01001DC025BC4000|nolist|app|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
@@ -56,6 +56,9 @@
 0100C3801C786000|list|app|hook: 85 names (Unreal FName)|0x9472CC w2
 0100C3801C786000|list|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
 0100C3801C786000|nolist|record|hook: 37 functions|WriteAchievementProgress,SetFinishOnMessageWithId...
+0100C3C012718000|nolist|app|hook: 135 Achievements|0x9AE0D0 w19
+0100C3C012718000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+0100C3C012718000|nolist|record|hook: 33 functions|WriteAchievementProgress,SetSolverActive...
 0100D810170D0000|nolist|app|none|the game unlocks achievement objects by their id, but no ids are known: add its PC list (tools/fetch_steam.py)
 0100D810170D0000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
 0100D810170D0000|list|app|hook: 35 names (System.String)|0x2138730 w0

@@ -3,6 +3,7 @@
 #include "game_selector.h"
 #include "hook.h"
 #include "tnxport.h"
+#include "dmnt.h"
 
 #include <switch.h>
 
@@ -16,52 +17,16 @@ namespace livecheck {
 
 namespace {
 
-// Atmosphere's dmnt:cht (not in libnx): the commands EdiZon / Breeze use.
-struct Extents {
-    u64 base;
-    u64 size;
-};
-struct CheatProcessMetadata {
-    u64 process_id;
-    u64 title_id;
-    Extents main_nso;
-    Extents heap;
-    Extents alias;
-    Extents address_space;
-    u8 main_nso_build_id[0x20];
-};
-static_assert(sizeof(CheatProcessMetadata) == 0x70, "dmnt:cht metadata");
-
-Service g_srv;
-
-Result hasCheatProcess(bool& out) {
-    u8 v = 0;
-    const Result rc = serviceDispatchOut(&g_srv, 65000, v);
-    out = R_SUCCEEDED(rc) && (v & 1);
-    return rc;
-}
-Result getMetadata(CheatProcessMetadata& out) { return serviceDispatchOut(&g_srv, 65002, out); }
-Result forceOpen() { return serviceDispatch(&g_srv, 65003); }
-Result readMemory(u64 address, void* buffer, size_t size) {
-    const struct {
-        u64 address;
-        u64 size;
-    } in = {address, size};
-    return serviceDispatchIn(&g_srv, 65102, in, .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
-                             .buffers = {{buffer, size}}, );
-}
+using dmnt::CheatProcessMetadata;
+using dmnt::MemInfo;
+using dmnt::queryMemory;
+using dmnt::readMemory;
 
 std::string fmt(const char* f, unsigned long long a, unsigned long long b = 0) {
     char buf[256];
     std::snprintf(buf, sizeof(buf), f, a, b);
     return buf;
 }
-
-struct MemInfo {   // svc::MemoryInfo
-    u64 addr, size;
-    u32 type, attr, perm, ipc_refcount, device_refcount, padding;
-};
-Result queryMemory(u64 address, MemInfo& out) { return serviceDispatchInOut(&g_srv, 65104, address, out); }
 
 u32 le32(const u8* p) { return p[0] | (p[1] << 8) | (p[2] << 16) | (static_cast<u32>(p[3]) << 24); }
 
@@ -244,23 +209,19 @@ ui::ResultTab run(std::string& title) {
     t.title = "Running game";
     auto& L = t.lines;
     title = "Running game";
-    if (R_FAILED(smGetService(&g_srv, "dmnt:cht"))) {
-        L.push_back("Atmosphere's cheat service (dmnt:cht) isn't available.");
-        return t;
-    }
-    bool has = false;
-    hasCheatProcess(has);
-    if (!has && R_FAILED(forceOpen())) {
-        L.push_back("No game is running.");
-        L.push_back("Start the game, press HOME, then open TrophyScout from the album and press - again.");
-        serviceClose(&g_srv);
-        return t;
-    }
     CheatProcessMetadata meta = {};
-    if (R_FAILED(getMetadata(meta))) {
-        L.push_back("Couldn't read the running game's details (dmnt:cht).");
-        serviceClose(&g_srv);
-        return t;
+    switch (dmnt::open(meta)) {
+        case dmnt::Open::Ok: break;
+        case dmnt::Open::NoService:
+            L.push_back("Atmosphere's cheat service (dmnt:cht) isn't available.");
+            return t;
+        case dmnt::Open::NoGame:
+            L.push_back("No game is running.");
+            L.push_back("Start the game, press HOME, then open TrophyScout from the album and press - again.");
+            return t;
+        case dmnt::Open::NoMetadata:
+            L.push_back("Couldn't read the running game's details (dmnt:cht).");
+            return t;
     }
     const std::string tid = selector::titleIdHex(meta.title_id);
     std::string build;
@@ -313,14 +274,14 @@ ui::ResultTab run(std::string& title) {
         L.push_back("");
         L.push_back("No hook made for this game by this version of TrophyScout (" + info_path + ").");
         L.push_back("Analyze the game first (hold R on the game, then A on it in TrophyScout).");
-        serviceClose(&g_srv);
+        dmnt::close();
         return t;
     }
     L.push_back("");
     if (build.compare(0, info.build.size(), info.build) != 0) {
         L.push_back("The hook was made for build " + info.build.substr(0, 16) + ": the game was updated since.");
         L.push_back("Analyze it again to make a new hook.");
-        serviceClose(&g_srv);
+        dmnt::close();
         return t;
     }
     const std::string ips = "sdmc:/atmosphere/exefs_patches/TrophyScout_" + tid + "/" + info.build + ".ips";
@@ -331,7 +292,7 @@ ui::ResultTab run(std::string& title) {
                                                                     : "NOT installed (Hook tab: Y twice)"));
     if (info.record) {
         recordCheck(meta.main_nso.base, meta.process_id, tid, info, L);
-        serviceClose(&g_srv);
+        dmnt::close();
         return t;
     }
     size_t active = 0;
@@ -397,7 +358,24 @@ ui::ResultTab run(std::string& title) {
     Result port_rc = 0;
     const tnxport::State port = tnxport::probe(&port_rc);
     L.push_back(tnxport::line(port, port_rc, info.report != 0));   // -1: an older hook.txt, may have it
-    serviceClose(&g_srv);
+    if (info.report_status) {   // what the game got from the kernel when the hook reported (0.16.5+)
+        u32 st[3] = {};
+        readMemory(meta.main_nso.base + info.report_status, st, sizeof(st));
+        if (st[0] == 0) {
+            L.push_back("Direct report: not tried yet (it runs when a new achievement is recorded).");
+        } else {
+            char b[128];
+            std::snprintf(b, sizeof(b), "Direct report: tried %u time(s); last connection 0x%X, last send 0x%X (0 = ok).",
+                          st[0], st[1], st[2]);
+            L.push_back(b);
+            if (st[1] == 0xE401) L.push_back("  0xE401: TrophyNX's port wasn't there (live module not running).");
+            else if (st[1] == 0x10801)   // svc LimitReached: the game's resource limit has no session left
+                L.push_back("  0x10801: the game has no connection left to open (its system limit). TrophyNX still unlocks "
+                            "these from the game's memory, a few seconds later.");
+            else if (st[1]) L.push_back("  The game couldn't connect to TrophyNX's port: send this line with the logs.");
+        }
+    }
+    dmnt::close();
     return t;
 }
 

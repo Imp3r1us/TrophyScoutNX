@@ -307,7 +307,7 @@ static void testRegistry() {
         if (names[i] == "validation") val = i;
     }
     CHECK(hook < cand && cand < draft && draft < val);
-    CHECK(toolVersion().find("hook:1") != std::string::npos);
+    CHECK(toolVersion().find("hook:2") != std::string::npos);
 
     // Dispatch by engine: each analyzer applies only to its engine; missing inputs are named.
     GameInput g;

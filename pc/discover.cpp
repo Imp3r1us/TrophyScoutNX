@@ -86,6 +86,8 @@ void identify(GameInput& g, const DiscoverOptions& o) {
     g.info_path = firstFile(g.dir, {"info.txt"});
     g.events_path = firstFile(g.dir, {"events.txt"});
     g.validation_path = firstFile(g.dir, {"validation.txt"});
+    g.observations_path = firstFile(g.dir, {"observations.txt"});
+    g.hook_info_path = firstFile(g.dir, {"hook.txt"});
     if (isDir(join(g.dir, "saves"))) g.saves_dir = join(g.dir, "saves");
     if (fileExists(join(g.dir, "list.txt"))) g.list_paths.push_back(join(g.dir, "list.txt"));
     if (isDir(join(g.dir, "lists"))) {
@@ -321,7 +323,7 @@ std::vector<GameInput> discover(const DiscoverOptions& o, std::vector<std::strin
 std::string fingerprint(const GameInput& g, const std::vector<std::string>& extra_files, const std::string& tool_version) {
     u64 h = fnv1a64(tool_version);
     std::vector<std::string> files = {g.main_path, g.metadata_path, g.metadata_mem_path, g.nacp_path, g.info_path,
-                                      g.events_path, g.validation_path};
+                                      g.events_path, g.validation_path, g.observations_path, g.hook_info_path};
     files.insert(files.end(), g.list_paths.begin(), g.list_paths.end());
     files.insert(files.end(), extra_files.begin(), extra_files.end());
     if (!g.metadata_mem_path.empty()) h = fnv1a64(g.metadata_mem_build, h);

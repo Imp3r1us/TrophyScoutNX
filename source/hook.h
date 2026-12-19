@@ -31,6 +31,7 @@ struct Target {
     u64 cave = 0;            // where its cave code goes
     s32 id_field = -1;       // >= 0: the register holds an object; its id (System.String) is at this offset
     s32 require_true = -1;   // >= 0: counts only when this register (a bool parameter) is true
+    bool mid = false;        // hooked inside a function (not at its entry): the cave keeps x8-x17 and the flags
 };
 
 struct Achievement {
@@ -63,6 +64,7 @@ struct Result {
     std::vector<Target> hooks;
     u64 counter = 0;                    // main offset of a u32 call counter (how often a hooked method ran)
     u64 bits = 0;                       // main offset of the bit array: value v -> byte bits + v/8, bit v%8
+    u64 report_status = 0;              // main offset of the direct report's 3 status words (0: none)
     std::vector<u8> ips;                // IPS32 patch
     std::string reenabled;              // emptied achievement classes sent back to their base's code ("" none)
     std::string resync;                 // the game's own resync of earned achievements, called by the hook ("" none)
@@ -85,6 +87,8 @@ struct MergeStats {
     size_t added = 0;    // new, with the hook's rule
     size_t filled = 0;   // had no rule, took the hook's
     size_t beside = 0;   // kept their rule, the hook's beside it
+    size_t left_out = 0; // by name, with a PC list: names that matched none of its achievements (their bit stays)
+    size_t alt = 0;      // by name: a second name for an achievement already there ("_hook_alt_rules", not read)
 };
 bool mergeList(const std::string& existing, const Result& r, const std::string& title_id, const std::string& game_name,
                std::string& out, MergeStats& st, std::string& why);
@@ -110,6 +114,7 @@ struct Info {
     bool by_name = false;
     bool record = false;                        // run counters (u8 at bits + hook index), not achievements
     int report = -1;                            // the patch carries the direct report: 1 / 0, -1 = hook.txt before 0.15.21
+    u64 report_status = 0;                      // its status words (attempts, connect result, send result), 0.16.5+
     std::vector<std::pair<u64, u32>> hooks;     // method address, the branch the patch puts there
     std::vector<std::string> methods;
     std::vector<Achievement> achievements;      // value, name, display
@@ -187,6 +192,11 @@ std::vector<u32> recordCaveCode(u64 cave, u64 slot, u32 displaced, u64 back);
 std::vector<u32> eventCaveCode(u64 cave, u64 counter, u64 bits, u32 bit, u32 displaced, u64 back, u64 report = 0);
 std::vector<u32> caveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, u32 limit, u32 displaced, u64 back,
                           u64 report = 0);
+// caveCode for a hook inside a function, where x8-x17 and the flags may be live: they are kept on the stack (0x60
+// bytes below sp) around it, and restored before the moved instruction. That instruction must not be PC-relative
+// and arg_register must not be x9-x13 (the cave's own).
+std::vector<u32> midCaveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, u32 limit, u32 displaced, u64 back,
+                             u64 report = 0);
 std::vector<u32> stringCaveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, const std::vector<u32>& table,
                                 u32 displaced, u64 back, s32 id_field = -1, s32 require_true = -1, u64 report = 0);
 u32 stringHash(const std::string& utf8);
@@ -202,8 +212,10 @@ u32 ueNameHash(std::string id);
 // sends {'TNXH', 1, build id bytes 0-7, main offset of the byte, mask} with the game's process id, closes the
 // session and returns; no port (older TrophyNX, module off) = nothing sent. The bit array stays the fallback.
 // Uses x9-x16 and the flags only (the caves run at a function's entry), keeps x0-x8 and the stack.
-std::vector<u32> reportCode(u64 at, const std::string& build_id_hex);
-constexpr u64 kReportSize = 48 * 4;   // reportCode's size, 16-aligned
+// status (0.16.5): main offset of 3 u32 (16-aligned) the routine fills for the check: attempts, ConnectToNamedPort's
+// result, SendSyncRequest's result (0 = none).
+std::vector<u32> reportCode(u64 at, const std::string& build_id_hex, u64 status = 0);
+constexpr u64 kReportSize = 64 * 4;   // reportCode's size, 16-aligned
 // The 5 instructions after a bit's strb (flags from tst of the old byte and the mask): b.ne past them; add x9, x9,
 // #byte_off; stp x29, x30; bl report; ldp. mask_imm >= 0: the mask is that constant (mov w13 before the bl, 6 then).
 void appendReport(std::vector<u32>& c, u64 cave, u64 report, u32 byte_off, s32 mask_imm = -1);
@@ -212,5 +224,34 @@ inline u32 tstMask(u32 old_reg) { return 0x6A000000u | (13u << 16) | (old_reg <<
 
 // Appends to the cave `c` (at `cave`) the instruction found at `from`, rebuilt for its new place, and `b back`.
 void appendMoved(std::vector<u32>& c, u64 cave, u32 instruction, u64 from, u64 back);
+
+// Structural check of a finished hook against the exact main it was made for, independent of the finder that
+// made it: the IPS parses, every record lies in main's code segment (.text and the room up to .rodata) and none
+// overlaps another with different bytes, each hooked function still starts with the instruction the hook moved (same
+// build), its entry becomes a `b` to its own cave, the cave leads back (a `b` to the next instruction, or the moved
+// control flow), every patched `b` lands in code, and the counter and bits sit in the free bytes after .bss.
+// Adds the check "patch structure"; on any failure the hook is refused (ok = false, why says the first problem):
+// an unverifiable patch is never offered as installable. Returns the check's result (true when there is no hook).
+bool verify(const std::string& main_nso, Result& r);
+// The same on an already decompressed image (tests): mem = main from offset 0, text/ro/end/mapped as loadImage.
+bool verifyImage(const std::vector<u8>& mem, u64 text_off, u64 text_size, u64 ro_off, u64 end, u64 mapped, Result& r,
+                 std::vector<std::string>& problems);
+
+// What main's code says about a function, for ranking candidates (discovery.h): how it is reached and whether
+// it does anything. Read-only, any engine.
+struct CodeFacts {
+    u64 address = 0;
+    bool in_text = false;       // inside .text
+    u32 first = 0;              // first instruction
+    bool stub = false;          // a bare ret, or "mov w0, #imm; ret" (emptied on this port)
+    bool tail = false;          // starts with a b (a thunk / tail call)
+    u32 length = 0;             // instructions up to the first ret (capped at 4096)
+    u32 calls_out = 0;          // bl in that body
+    u32 direct_calls = 0;       // bl to it
+    u32 tail_calls = 0;         // b to it
+    u32 pointers = 0;           // relocated pointers to it (method tables, vtables, delegates)
+    u32 tested_after = 0;       // bl sites followed at once by a test of w0 / x0 (cbz, tbz, cmp): a query's callers
+};
+bool codeFacts(const std::string& main_nso, const std::vector<u64>& addresses, std::vector<CodeFacts>& out, std::string& why);
 
 } // namespace hook

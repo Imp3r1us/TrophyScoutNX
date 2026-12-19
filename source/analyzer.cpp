@@ -478,6 +478,7 @@ StringCollector::StringCollector(Analysis& a) : a_(a) {
 
 void StringCollector::onString(const std::string& s, const std::string& where, u64 file_offset, u64 address) {
     ++a_.strings_seen;
+    if (a_.string_observer) a_.string_observer(s, where, file_offset);
     for (const auto& m : kEngineMarkers) {
         if (contains(s, m.marker)) addEngine(m.engine, s);
     }
@@ -787,8 +788,10 @@ std::string slugify(const std::string& s) {
 
 Analysis analyze(const std::string& decompressed_bin_path,
                  const NsoDecompressResult& layout,
-                 const std::function<void(double, const std::string&)>& progress_cb) {
+                 const std::function<void(double, const std::string&)>& progress_cb,
+                 std::function<void(const std::string&, const std::string&, u64)> observer) {
     Analysis a;
+    a.string_observer = std::move(observer);
     if (layout.build_id_hex.size() >= 16) a.build_id = layout.build_id_hex.substr(0, 16);
 
     const NsoSegmentInfo* rodata = nullptr;
@@ -891,7 +894,23 @@ bool writeReport(const std::string& path,
         std::fprintf(fp, "------------------------------------------------------------------------\n");
         for (const auto& r : a.reference) {
             std::fprintf(fp, "  %-24s %-32s %s\n", r.id.c_str(), r.name.c_str(),
-                         r.found.empty() ? "NOT FOUND" : (r.found + " (" + r.how + ")").c_str());
+                         !r.found.empty() ? (r.found + " (" + r.how + ")").c_str()
+                         : r.seen_count   ? "not matched, but seen in the game's strings"
+                                          : "NOT FOUND");
+        }
+        size_t seen = 0;
+        for (const auto& r : a.reference) seen += r.seen_count > 0;
+        std::fprintf(fp, "\nReverse search: where the list's ids / names / descriptions appear (%zu of %zu seen)\n", seen,
+                     a.reference.size());
+        std::fprintf(fp, "------------------------------------------------------------------------\n");
+        for (const auto& r : a.reference) {
+            std::fprintf(fp, "  %s%s%s: %s\n", r.name.c_str(), r.id.empty() ? "" : " [", r.id.empty() ? "" : (r.id + "]").c_str(),
+                         r.seen_count ? (std::to_string(r.seen_count) + " string(s)").c_str() : "not seen");
+            if (!r.key.empty()) std::fprintf(fp, "      game key: %s\n", r.key.c_str());
+            for (const auto& x : r.seen) {
+                std::fprintf(fp, "      %-5s %s @%s  %s%s%s\n", x.kind.c_str(), x.where.c_str(), hex(x.offset).c_str(),
+                             x.text.c_str(), x.beside.empty() ? "" : "  [beside ", x.beside.empty() ? "" : (x.beside + "]").c_str());
+            }
         }
     }
 
@@ -1066,12 +1085,19 @@ bool writeTrophyDraft(const std::string& path,
                      hex(s.address).c_str());
         ++emitted;
     }
-    // 3. Achievements of the reference list found nowhere in the Switch code: still to find (or cut on Switch).
+    // 3. Achievements of the reference list matched to nothing in the Switch code: still to find (or cut on Switch).
+    //    The reverse search says where their id / name / description still shows up, and the game's key for them.
     for (const auto& r : a.reference) {
         if (!r.found.empty()) continue;
         const std::string base = slugify(r.name);
         std::string id = base;
         for (int n = 2; !ids.insert(id).second; ++n) id = base + "_" + std::to_string(n);
+        std::string extra;
+        if (!r.key.empty()) extra += ",\n   \"_game_key\": \"" + jsonEscape(r.key) + "\"";
+        if (!r.seen.empty()) {
+            const RefSighting& x = r.seen.front();
+            extra += ",\n   \"_seen_at\": \"" + jsonEscape(x.kind + " in " + x.where + " " + hex(x.offset) + ": " + x.text) + "\"";
+        }
         std::fprintf(fp,
                      "%s\n  {\n"
                      "   \"id\": \"%s\",\n"
@@ -1079,11 +1105,13 @@ bool writeTrophyDraft(const std::string& path,
                      "   \"desc\": \"%s\",\n"
                      "   \"points\": 10,%s\n"
                      "   \"rule\": {\"type\": \"count\", \"path\": \"?\", \"target\": 1},\n"
-                     "   \"_draft\": \"not found in the Switch code\",\n"
-                     "   \"_ref\": \"%s\"\n"
+                     "   \"_draft\": \"%s\",\n"
+                     "   \"_ref\": \"%s\"%s\n"
                      "  }",
                      emitted ? "," : "", jsonEscape(id).c_str(), jsonEscape(r.name).c_str(), jsonEscape(r.desc).c_str(),
-                     r.hidden ? " \"hidden\": true," : "", jsonEscape(r.id).c_str());
+                     r.hidden ? " \"hidden\": true," : "",
+                     r.seen_count ? "not matched in the Switch code, but seen in its strings" : "not found in the Switch code",
+                     jsonEscape(r.id).c_str(), extra.c_str());
         ++emitted;
     }
     std::fprintf(fp, "%s]\n}\n", emitted ? "\n " : "");

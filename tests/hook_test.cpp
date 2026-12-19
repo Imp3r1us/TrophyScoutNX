@@ -100,6 +100,33 @@ int runHookTests() {
     HCHECK(list.find("\"name\": \"Game Completed\"") != std::string::npos);
     HCHECK(list.find("\"created_list\": true") != std::string::npos);
 
+    // By name with a PC list: only the list's achievements reach TrophyNX, once each; a second name for one goes in
+    // "_hook_alt_rules"; names that matched nothing stay out (their bit stays in the patch).
+    {
+        hook::Result n = r;
+        n.by_name = true;
+        n.achievements = {{"complete_sunlight", 1, "Power Restored", "Complete Sunlight.", false},
+                          {"Hb.Runtime.Xbl.XblAchievement.op_Implicit", 30, "", "", false},
+                          {"SteamAchievement.CompleteSunlight", 119, "Power Restored", "Complete Sunlight.", false}};
+        std::string out, why;
+        hook::MergeStats st;
+        HCHECK(hook::mergeList("", n, "01004CA01B77E000", "Heavenly Bodies", out, st, why));
+        HCHECK(st.added == 1 && st.left_out == 1 && st.alt == 1);
+        HCHECK(out.find("Implicit") == std::string::npos);
+        HCHECK(out.find("\"_hook_alt_rules\"") != std::string::npos && out.find("SteamAchievement.CompleteSunlight") != std::string::npos);
+        HCHECK(out.find("\"target\": \"0x2\"") != std::string::npos);   // the rule: complete_sunlight's bit 1
+        // Into a list that has the achievement: its rule stays, the hook's beside it, the second name an alt.
+        const std::string have = "{ \"achievements\": [ { \"id\": \"complete_sunlight\", \"name\": \"Power Restored\" } ] }";
+        HCHECK(hook::mergeList(have, n, "01004CA01B77E000", "Heavenly Bodies", out, st, why));
+        HCHECK(st.filled == 1 && st.added == 0 && st.alt == 1 && st.left_out == 1);
+        std::string back;
+        bool remove_file = false;
+        HCHECK(hook::unmergeList(out, back, remove_file, why) && back.find("_hook") == std::string::npos);
+        // Nothing matched: every name stays (no list to go by).
+        for (auto& a : n.achievements) a.display.clear();
+        HCHECK(hook::mergeList("", n, "01004CA01B77E000", "Heavenly Bodies", out, st, why) && st.added == 3 && st.left_out == 0);
+    }
+
     // probe_ lines of an events file stay out of TrophyNX's list.
     r.achievements.push_back({"probe_ACH_CAT", 20, "", "", false});
     HCHECK(hook::trophyList(r, "01002E700C366000", "COCOON").find("probe") == std::string::npos);
@@ -155,13 +182,27 @@ int runHookTests() {
     {
         const std::vector<u32> rep = hook::reportCode(0x266A4D0, "A5700DCF22A5234A");
         HCHECK(rep.size() * 4 == hook::kReportSize);
-        HCHECK(rep[0] == 0xA9BF07E0u && rep[1] == 0xD0FECCAAu && rep[2] == 0xCB0A012Fu);   // stp x0, x1; adrp x10, main; sub x15
-        HCHECK(rep[3] == 0x10000421u && rep[4] == 0xD40003E1u && rep[5] == 0x35000340u);   // adr x1, name; svc 0x1F; cbnz w0, out
+        // The kernel zeroes x8-x17 on return from every svc: offset, mask, session and the game's x8 are on the stack.
+        HCHECK(rep[0] == 0xA9BD07E0u && rep[1] == 0xA90137E8u);                              // stp x0, x1, [sp, #-48]!; stp x8, x13
+        HCHECK(rep[2] == 0xD0FECCAAu && rep[3] == 0xCB0A012Fu && rep[4] == 0xF90013EFu);   // adrp x10, main; sub x15; str x15
+        HCHECK(rep[5] == 0x10000461u && rep[6] == 0xD40003E1u && rep[7] == 0x35000380u);   // adr x1, name; svc 0x1F; cbnz w0, out
+        HCHECK(rep[8] == 0xF90017E1u);                                                       // str x1: the session
+        HCHECK(rep[27] == 0xB94023EBu && rep[29] == 0xB9401BEBu);                            // offset, mask from the stack
+        HCHECK(rep[31] == 0xF94017E0u && rep[32] == 0xD4000421u);                            // ldr x0, session; svc 0x21
+        HCHECK(rep[33] == 0xF94017E0u && rep[34] == 0xD40002C1u);                            // ldr x0, session; svc 0x16
+        HCHECK(rep[35] == 0xF9400BE8u && rep[36] == 0xA8C307E0u && rep[37] == 0xD65F03C0u);  // out: ldr x8; ldp x0, x1; ret
         HCHECK(std::count(rep.begin(), rep.end(), 0xD4000421u) == 1);                        // svc 0x21 SendSyncRequest
         HCHECK(std::count(rep.begin(), rep.end(), 0xD40002C1u) == 1);                        // svc 0x16 CloseHandle
-        HCHECK(rep[36] == 0x3A786E74u && rep[37] == 0x6B6F6F68u && rep[38] == 0);            // "tnx:hook"
-        HCHECK(rep[39] == 0x48584E54u && rep[40] == 0xCF0D70A5u && rep[41] == 0x4A23A522u);  // 'TNXH', build id
+        HCHECK(rep[40] == 0x3A786E74u && rep[41] == 0x6B6F6F68u && rep[42] == 0);            // "tnx:hook"
+        HCHECK(rep[43] == 0x48584E54u && rep[44] == 0xCF0D70A5u && rep[45] == 0x4A23A522u);  // 'TNXH', build id
         HCHECK(hook::reportCode(0x266A4D0, "").empty());
+        // With status words (0.16.5): attempts counted first, each svc's result stored right after it.
+        const std::vector<u32> st = hook::reportCode(0x266A4D0, "A5700DCF22A5234A", 0x3CA3490);
+        HCHECK(st.size() * 4 == hook::kReportSize);
+        HCHECK(st[2] == 0xB000B1CBu && st[3] == 0xB944916Cu && st[4] == 0x1100058Cu && st[5] == 0xB904916Cu);
+        const auto svc1f = std::find(st.begin(), st.end(), 0xD40003E1u), svc21 = std::find(st.begin(), st.end(), 0xD4000421u);
+        HCHECK(svc1f != st.end() && svc1f[1] == 0xB000B1CBu && svc1f[2] == 0xB9049560u);   // adrp x11; str w0, [x11, #0x494]
+        HCHECK(svc21 != st.end() && svc21[1] == 0xB000B1CBu && svc21[2] == 0xB9049960u);   // str w0, [x11, #0x498]
         // Plain cave + tst before the orr + 5 after the strb; the bounds check skips them all.
         const std::vector<u32> plain = hook::caveCode(0x266A590, 0x3CA3480, 0x3CA3484, 1, 40, 0xD10083FF, 0x364624);
         const std::vector<u32> rc = hook::caveCode(0x266A590, 0x3CA3480, 0x3CA3484, 1, 40, 0xD10083FF, 0x364624, 0x266A4D0);
