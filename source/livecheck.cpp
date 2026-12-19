@@ -369,6 +369,9 @@ ui::ResultTab run(std::string& title) {
                           st[0], st[1], st[2]);
             L.push_back(b);
             if (st[1] == 0xE401) L.push_back("  0xE401: TrophyNX's port wasn't there (live module not running).");
+            else if (st[1] == 0x10801)   // svc LimitReached: the game's resource limit has no session left
+                L.push_back("  0x10801: the game has no connection left to open (its system limit). TrophyNX still unlocks "
+                            "these from the game's memory, a few seconds later.");
             else if (st[1]) L.push_back("  The game couldn't connect to TrophyNX's port: send this line with the logs.");
         }
     }
