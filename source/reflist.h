@@ -12,12 +12,21 @@
 //     "id"    same id once case, separators and ACH_ / ACHIEVEMENT_ / TROPHY_ prefixes are ignored;
 //     "name"  the found id spells the reference name (Game_Completed / "Game Completed");
 //     "guess" the words agree, abbreviations included (ACH_CLK_MOON_4 ~ Moon_Cloak4: clk ~ cloak), numbers equal.
+//
+// Reverse search (Finder): the other way round, every string the analysis reads (main's ASCII / UTF-16 strings, the
+// game's files, il2cpp names and literals, GameMaker's strings) is searched for each entry's id, name and description,
+// so an entry is located even where its id doesn't look like an achievement id. A name or description found next to
+// an identifier (a localisation key: "ACH_BOSS_RUSH_NAME") gives the game's own key for it, and that key can match an
+// enum member / id left unmatched (how = "text").
 // Portable (no libnx).
+#include "analyzer.h"
+#include "types.h"
+
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
-struct Analysis;
 
 namespace reflist {
 
@@ -48,9 +57,59 @@ struct Match {
 // One Match per found name (enum members, ids found as strings), one-to-one, best scores first.
 std::vector<Match> match(const List& list, const std::vector<std::string>& found);
 
+inline constexpr size_t kMaxSightings = 6;
+
+class Finder {
+public:
+    explicit Finder(const List& list);
+    // One string read by the analysis (Analysis::string_observer).
+    void onString(const std::string& s, const std::string& where, u64 offset);
+    // Sightings of entry i (in list order), all of them counted, the first kMaxSightings kept.
+    const std::vector<RefSighting>& sightings(size_t i) const { return seen_[i]; }
+    size_t count(size_t i) const { return counts_[i]; }
+    size_t strings() const { return strings_; }
+    size_t entriesSeen() const;
+
+private:
+    struct Pattern {
+        size_t entry;
+        const char* kind;
+        size_t len;   // normalised length, with its leading / trailing space
+    };
+    void add(size_t entry, const char* kind, const std::string& norm);
+    void build();
+    bool record(size_t entry, const char* kind, const std::string& s, const std::string& where, u64 offset,
+                const std::string& beside);
+
+    std::vector<int> next_;                        // automaton over 37 symbols (a-z, 0-9, space), node * 37 + symbol
+    std::vector<int> fail_;
+    std::vector<std::vector<int>> out_;            // patterns ending at a node (own, and through fail links)
+    std::vector<Pattern> patterns_;
+    std::unordered_map<std::string, std::vector<size_t>> joined_ids_;   // words joined: ACH_CLK_MOON_4 -> clkmoon4
+    // Whole strings (normalised) equal to an id or a name: one-word ids and names count only that way.
+    std::unordered_map<std::string, std::vector<std::pair<size_t, const char*>>> whole_;
+    std::vector<std::vector<RefSighting>> seen_;
+    std::vector<size_t> counts_;
+    size_t strings_ = 0;
+    // The last string of the same source, and the sightings waiting for the next one (their key may follow them).
+    std::string last_, last_where_;
+    std::vector<std::pair<size_t, size_t>> pending_;   // entry, index in seen_[entry]
+};
+
+// The identifier-like key in or beside a string that holds an achievement's name / description, empty if none.
+std::string keyBeside(const std::string& hit_string, const std::string& neighbour);
+// A localisation key without its name / description part: ACH_BOSS_RUSH_NAME -> ACH_BOSS_RUSH.
+std::string stripKeySuffix(const std::string& key);
+// Text as the Finder compares it: words (case / digit boundaries split), lower case, one space apart, with a space
+// at both ends; noise words kept. "Don't Hang Up!" -> " don t hang up ".
+std::string normalise(const std::string& s);
+// The same without splitting words at case changes or digits: how names and descriptions are compared.
+std::string plainNormalise(const std::string& s);
+
 // Matches the list to the analysis' enum members and ids and stores it in a.reference / a.reference_source.
+// With a finder, also stores where each entry showed up, and matches unmatched ones through the game's keys.
 // Returns how many entries matched.
-size_t apply(const List& list, Analysis& a);
+size_t apply(const List& list, Analysis& a, const Finder* finder = nullptr);
 
 // Lists whose ids are one prefix + a number (Steam's ACHIEVEMENT_00 .. ACHIEVEMENT_47) in the same order as the
 // game's enum (EAchievement 0 .. 47): for each value, the index of the id with that number (or number - 1, when the

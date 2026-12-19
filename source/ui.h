@@ -1,5 +1,7 @@
 #pragma once
 
+#include "steam.h"
+
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -72,6 +74,29 @@ void renderResults(const GameTarget& target,
                    size_t keyword_count,
                    bool applet_mode,
                    const std::string& extra_hint = std::string());
+
+// Picking the game on Steam when its name gives several (or no) results: everything from the console.
+void renderSteamPick(const std::string& game_name,
+                     const std::string& term,
+                     const std::vector<steam::App>& apps,
+                     size_t selected,
+                     const std::string& message,
+                     size_t keyword_count,
+                     bool applet_mode);
+
+// A menu screen (the memory search): lines on top, a list with one selected (selected >= items.size(): none),
+// a message near the bottom, the keys at the bottom.
+void renderPanel(const std::string& subtitle,
+                 const std::vector<std::string>& top,
+                 const std::vector<std::string>& items,
+                 size_t selected,
+                 const std::string& message,
+                 const std::string& keys,
+                 size_t keyword_count,
+                 bool applet_mode);
+
+// The system keyboard, to type a name. False (why) when cancelled or not available (album / applet mode).
+bool keyboard(const std::string& header, const std::string& initial, std::string& out, std::string& why);
 
 void renderError(const std::string& game_name,
                  const std::string& stage,

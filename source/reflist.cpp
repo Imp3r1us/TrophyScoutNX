@@ -4,6 +4,9 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <map>
+#include <set>
 #include <tuple>
 
 namespace reflist {
@@ -169,7 +172,362 @@ std::vector<Match> match(const List& list, const std::vector<std::string>& found
     return out;
 }
 
-size_t apply(const List& list, Analysis& a) {
+
+// ---- Reverse search -------------------------------------------------------------------------------------------
+
+std::string normalise(const std::string& s) {
+    std::string out = " ";
+    char p = 0;
+    for (size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        if (!isAlnum(c)) {
+            if (out.back() != ' ') out.push_back(' ');
+            p = 0;
+            continue;
+        }
+        if (p && out.back() != ' ') {
+            const bool boundary = (isDigit(c) != isDigit(p)) || (isUpper(c) && isLower(p)) ||
+                                  (isUpper(c) && isUpper(p) && i + 1 < s.size() && isLower(s[i + 1]));
+            if (boundary) out.push_back(' ');
+        }
+        out.push_back(isUpper(c) ? static_cast<char>(c + 32) : c);
+        p = c;
+    }
+    if (out.back() != ' ') out.push_back(' ');
+    return out;
+}
+
+// Names and descriptions: words as written (no camel-case split), so "The Collector" isn't in TheCollector.
+std::string plainNormalise(const std::string& s) {
+    std::string out = " ";
+    for (char c : s) {
+        if (!isAlnum(c)) {
+            if (out.back() != ' ') out.push_back(' ');
+            continue;
+        }
+        out.push_back(isUpper(c) ? static_cast<char>(c + 32) : c);
+    }
+    if (out.back() != ' ') out.push_back(' ');
+    return out;
+}
+
+namespace {
+
+int symbol(char c) {
+    if (c >= 'a' && c <= 'z') return c - 'a';
+    if (c >= '0' && c <= '9') return 26 + (c - '0');
+    return 36;
+}
+
+size_t alnumCount(const std::string& s) {
+    size_t n = 0;
+    for (char c : s) n += isAlnum(c);
+    return n;
+}
+
+bool hasLetter(const std::string& s) {
+    for (char c : s) {
+        if (isLower(c) || isUpper(c)) return true;
+    }
+    return false;
+}
+
+bool keyChar(char c) { return isAlnum(c) || c == '_' || c == '.' || c == '-' || c == '/' || c == ':'; }
+
+// An identifier that reads like a key: ACH_BOSS_RUSH_NAME, achievements.boss_rush.title, BossRushName.
+bool keyLike(const std::string& t) {
+    if (t.size() < 4 || t.size() > 80 || !hasLetter(t)) return false;
+    for (char c : t) {
+        if (!keyChar(c)) return false;
+    }
+    if (t.find("://") != std::string::npos) return false;   // urls
+    static const char* kFiles[] = {".png", ".jpg", ".jpeg", ".wav", ".ogg", ".mp3", ".json", ".txt", ".xml", ".asset",
+                                   ".prefab", ".mat", ".dds", ".tga", ".bin", ".dat", ".csv", ".dll", ".cs"};
+    for (const char* x : kFiles) {   // a file name is no key
+        const size_t n = std::strlen(x);
+        if (t.size() > n && lower(t.substr(t.size() - n)) == x) return false;
+    }
+    bool camel = false;
+    for (size_t i = 1; i < t.size(); ++i) camel |= isLower(t[i - 1]) && isUpper(t[i]);
+    return t.find('_') != std::string::npos || t.find('.') != std::string::npos || camel;
+}
+
+const char* kindRank[] = {"id", "id~", "name", "desc"};
+int rank(const char* kind) {
+    for (int i = 0; i < 4; ++i) {
+        if (std::string(kind) == kindRank[i]) return i;
+    }
+    return 4;
+}
+
+} // namespace
+
+std::string keyBeside(const std::string& hit, const std::string& neighbour) {
+    // A key inside the string itself: {"id": "ACH_BOSS", "name": "Boss Rush"} / ACH_BOSS_NAME=Boss Rush.
+    size_t i = 0;
+    while (i < hit.size()) {
+        while (i < hit.size() && !(isAlnum(hit[i]) || hit[i] == '_')) ++i;
+        size_t j = i;
+        while (j < hit.size() && (isAlnum(hit[j]) || hit[j] == '_' || hit[j] == '.')) ++j;
+        std::string t = hit.substr(i, j - i);
+        while (!t.empty() && t.back() == '.') t.pop_back();
+        if (keyLike(t)) return t;
+        i = j;
+    }
+    return keyLike(neighbour) ? neighbour : std::string();
+}
+
+std::string stripKeySuffix(const std::string& key) {
+    static const std::set<std::string> kSuffix = {"name", "title", "desc", "description", "text", "label", "locked",
+                                                  "unlocked", "hint", "caption", "detail", "details", "info", "header",
+                                                  "body", "str", "string", "loc", "txt"};
+    static const std::set<std::string> kPrefix = {"str", "loc", "txt", "text", "localization", "localisation", "ui",
+                                                  "lang", "en", "english"};
+    std::vector<std::string> w;
+    const std::string n = normalise(key);
+    size_t a = 1;
+    while (a < n.size()) {
+        const size_t b = n.find(' ', a);
+        if (b == std::string::npos) break;
+        if (b > a) w.push_back(n.substr(a, b - a));
+        a = b + 1;
+    }
+    while (!w.empty() && kSuffix.count(w.back())) w.pop_back();
+    size_t first = 0;
+    while (first < w.size() && kPrefix.count(w[first])) ++first;
+    std::string out;
+    for (size_t k = first; k < w.size(); ++k) out += (out.empty() ? "" : "_") + w[k];
+    return out;
+}
+
+Finder::Finder(const List& list) : seen_(list.entries.size()), counts_(list.entries.size(), 0) {
+    next_.assign(37, -1);
+    fail_.push_back(0);
+    out_.emplace_back();
+    for (size_t i = 0; i < list.entries.size(); ++i) {
+        const Entry& e = list.entries[i];
+        std::string nid;
+        if (!e.id.empty()) {
+            nid = normalise(e.id);
+            const std::vector<std::string> w = words(e.id);   // without the noise words (ach, achievement...)
+            // Inside longer strings only with two words or more: PROTECTED is in _IsUserProtected, ACH_AC13 in
+            // AddProgressToAC13 is a real sighting.
+            if (alnumCount(nid) >= 4) {
+                whole_["i" + nid].emplace_back(i, "id");
+                if (w.size() >= 2) add(i, "id", nid);
+            }
+            std::string spaced = " ";
+            for (const auto& x : w) spaced += x + " ";
+            const std::string j = joined(w);
+            if (w.size() >= 2 && spaced != nid && j.size() >= 6 && hasLetter(j)) add(i, "id~", spaced);
+            if (j.size() >= 6 && hasLetter(j)) joined_ids_[j].push_back(i);
+        }
+        const std::string nn = plainNormalise(e.name);
+        const size_t name_words = static_cast<size_t>(std::count(nn.begin(), nn.end(), ' ')) - 1;
+        const bool same_as_id = nn == plainNormalise(e.id);
+        if (!same_as_id && alnumCount(nn) >= 6) whole_["n" + nn].emplace_back(i, "name");
+        if (!same_as_id && (alnumCount(nn) >= 9 || (name_words >= 2 && alnumCount(nn) >= 6))) add(i, "name", nn);
+        const std::string nd = plainNormalise(e.desc);
+        if (alnumCount(nd) >= 12 && nd != nn) add(i, "desc", nd);
+    }
+    build();
+}
+
+void Finder::add(size_t entry, const char* kind, const std::string& norm) {
+    int node = 0;
+    for (char c : norm) {
+        const int sym = symbol(c);
+        int& nx = next_[static_cast<size_t>(node) * 37 + static_cast<size_t>(sym)];
+        if (nx < 0) {
+            nx = static_cast<int>(fail_.size());
+            fail_.push_back(0);
+            out_.emplace_back();
+            next_.resize(next_.size() + 37, -1);
+        }
+        node = next_[static_cast<size_t>(node) * 37 + static_cast<size_t>(sym)];
+    }
+    out_[static_cast<size_t>(node)].push_back(static_cast<int>(patterns_.size()));
+    patterns_.push_back(Pattern{entry, kind, norm.size()});
+}
+
+void Finder::build() {
+    // Breadth first: fail links, then full transitions (a dense automaton).
+    std::vector<int> queue;
+    for (int s = 0; s < 37; ++s) {
+        int& nx = next_[static_cast<size_t>(s)];
+        if (nx < 0) {
+            nx = 0;
+        } else {
+            fail_[static_cast<size_t>(nx)] = 0;
+            queue.push_back(nx);
+        }
+    }
+    for (size_t q = 0; q < queue.size(); ++q) {
+        const int u = queue[q];
+        const auto& fo = out_[static_cast<size_t>(fail_[static_cast<size_t>(u)])];
+        out_[static_cast<size_t>(u)].insert(out_[static_cast<size_t>(u)].end(), fo.begin(), fo.end());
+        for (int s = 0; s < 37; ++s) {
+            const size_t at = static_cast<size_t>(u) * 37 + static_cast<size_t>(s);
+            const int f = next_[static_cast<size_t>(fail_[static_cast<size_t>(u)]) * 37 + static_cast<size_t>(s)];
+            if (next_[at] < 0) {
+                next_[at] = f;
+            } else {
+                fail_[static_cast<size_t>(next_[at])] = f;
+                queue.push_back(next_[at]);
+            }
+        }
+    }
+}
+
+bool Finder::record(size_t entry, const char* kind, const std::string& s, const std::string& where, u64 offset,
+                    const std::string& beside) {
+    ++counts_[entry];
+    auto& v = seen_[entry];
+    if (v.size() >= kMaxSightings) return false;
+    size_t same = 0;
+    for (const auto& x : v) same += x.where == where && x.kind == kind;
+    if (same >= 2) return false;   // room for other places
+    RefSighting r;
+    r.kind = kind;
+    r.text = s.size() > 120 ? s.substr(0, 117) + "..." : s;
+    r.where = where;
+    r.offset = offset;
+    r.beside = beside;
+    v.push_back(std::move(r));
+    return true;
+}
+
+void Finder::onString(const std::string& s, const std::string& where, u64 offset) {
+    ++strings_;
+    if (patterns_.empty() && joined_ids_.empty() && whole_.empty()) return;
+    const bool same_source = where == last_where_;
+    // The sightings of the last string still without a key: this one may be it (key / value pairs in a table).
+    if (!pending_.empty()) {
+        if (same_source && keyLike(s) && where.rfind("romfs:", 0) == 0 && where.find("global-metadata") == std::string::npos) {
+            for (const auto& p : pending_) {
+                auto& v = seen_[p.first];
+                if (p.second < v.size() && v[p.second].beside.empty()) v[p.second].beside = s;
+            }
+        }
+        pending_.clear();
+    }
+
+    // Best kind per entry in this string.
+    std::map<size_t, const char*> hits;
+    auto hit = [&](size_t e, const char* kind) {
+        auto it = hits.find(e);
+        if (it == hits.end() || rank(kind) < rank(it->second)) hits[e] = kind;
+    };
+    // Ids are searched in the string's words split like identifiers (camel case, digits), names and descriptions in
+    // its words as written. Identifiers take the id's bare words; prose (with spaces) takes names and descriptions:
+    // "In Deep" is not in EffectScaleInDeepSea. A format (ACHIEVEMENT_%02d) names no achievement.
+    const std::string n = normalise(s);
+    const bool identifier = s.find(' ') == std::string::npos;
+    const bool format = s.find('%') != std::string::npos;
+    int node = 0;
+    for (size_t i = 0; i < n.size(); ++i) {
+        node = next_[static_cast<size_t>(node) * 37 + static_cast<size_t>(symbol(n[i]))];
+        for (int pi : out_[static_cast<size_t>(node)]) {
+            const Pattern& p = patterns_[static_cast<size_t>(pi)];
+            if (p.kind[0] != 'i') continue;
+            // ACH_BOSS is not ACH_BOSS_2: an id followed by a number is another one.
+            if (format || (i + 1 < n.size() && isDigit(n[i + 1]))) continue;
+            if (p.kind[2] == '~' && !identifier) continue;
+            hit(p.entry, p.kind);
+        }
+    }
+    const std::string plain = plainNormalise(s);
+    if (!identifier) {
+        node = 0;
+        for (size_t i = 0; i < plain.size(); ++i) {
+            node = next_[static_cast<size_t>(node) * 37 + static_cast<size_t>(symbol(plain[i]))];
+            for (int pi : out_[static_cast<size_t>(node)]) {
+                const Pattern& p = patterns_[static_cast<size_t>(pi)];
+                if (p.kind[0] == 'i') continue;
+                // Most of the string: a name, or a line of a table (key = name); not a word of a long message
+                // ("The End?" in "...to the end of the destination array").
+                if (plain.size() > std::max<size_t>(3 * p.len, p.len + 40)) continue;
+                hit(p.entry, p.kind);
+            }
+        }
+    }
+    for (const std::string& key : {"i" + n, "n" + plain}) {
+        const auto w = whole_.find(key);
+        if (w == whole_.end()) continue;
+        for (const auto& x : w->second) hit(x.first, x.second);
+    }
+    if (s.size() <= 80 && identifier && !joined_ids_.empty()) {
+        const auto it = joined_ids_.find(joined(words(s)));
+        if (it != joined_ids_.end()) {
+            for (size_t e : it->second) hit(e, "id~");
+        }
+    }
+    for (const auto& h : hits) {
+        std::string beside;
+        const bool text = h.second[0] != 'i' && !identifier;   // an identifier spelling the name is no key beside it
+        // A neighbour only in the game's own files (tables of keys and texts); main's strings are packed together
+        // whatever they belong to, and so are the metadata's.
+        const bool table = where.rfind("romfs:", 0) == 0 && where.find("global-metadata") == std::string::npos;
+        if (text) beside = keyBeside(s, same_source && table ? last_ : std::string());
+        if (record(h.first, h.second, s, where, offset, beside) && text && beside.empty()) {
+            pending_.emplace_back(h.first, seen_[h.first].size() - 1);
+        }
+    }
+    last_ = s.size() <= 80 ? s : std::string();
+    last_where_ = where;
+}
+
+size_t Finder::entriesSeen() const {
+    size_t n = 0;
+    for (size_t c : counts_) n += c > 0;
+    return n;
+}
+
+namespace {
+
+// Copies the finder's sightings into a.reference, picks each entry's key (the identifier most often beside its name /
+// description), and matches unmatched entries to unmatched found names through it. Returns how many it matched.
+size_t applySightings(const Finder& f, const std::vector<std::string>& found, Analysis& a) {
+    std::set<std::string> used;
+    for (const auto& r : a.reference) {
+        if (!r.found.empty()) used.insert(r.found);
+    }
+    size_t linked = 0;
+    for (size_t i = 0; i < a.reference.size(); ++i) {
+        RefAchievement& r = a.reference[i];
+        r.seen = f.sightings(i);
+        r.seen_count = f.count(i);
+        std::map<std::string, int> keys;
+        for (const auto& s : r.seen) {
+            if (!s.beside.empty()) ++keys[s.beside];
+        }
+        int best = 0;
+        for (const auto& k : keys) {
+            if (k.second > best) best = k.second, r.key = k.first;
+        }
+        if (!r.found.empty()) continue;
+        for (const auto& k : keys) {
+            const std::string stripped = stripKeySuffix(k.first);
+            const std::string want = joined(words(stripped));
+            if (want.size() < 3) continue;
+            for (const auto& name : found) {
+                if (used.count(name) || joined(words(name)) != want) continue;
+                r.found = name;
+                r.how = "text";
+                r.key = k.first;
+                used.insert(name);
+                ++linked;
+                break;
+            }
+            if (!r.found.empty()) break;
+        }
+    }
+    return linked;
+}
+
+} // namespace
+
+size_t apply(const List& list, Analysis& a, const Finder* finder) {
     std::vector<std::string> found;
     for (const auto& e : a.achievement_enums) {
         for (const auto& m : e.members) found.push_back(m.name);
@@ -221,6 +579,7 @@ size_t apply(const List& list, Analysis& a) {
             n = by_number;
         }
     }
+    if (finder) n += applySightings(*finder, found, a);
     return n;
 }
 

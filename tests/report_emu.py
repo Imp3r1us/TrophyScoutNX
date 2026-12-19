@@ -45,10 +45,13 @@ def run(cave_file, value, port, preset=0):
             msg["closed"] = uc.reg_read(UC_ARM64_REG_X0); uc.reg_write(UC_ARM64_REG_X0, 0)
         else:
             uc.emu_stop()
+        # Horizon's kernel zeroes x8-x17 on the way back from every svc (Atmosphere's SvcHandler64): what the routine
+        # keeps in them across a call is lost on the console (0.15.20-0.15.21 sent mask 0, offset 0: ignored)
+        for r in range(8, 18): uc.reg_write(UC_ARM64_REG_X0 + r, 0)
     mu.hook_add(UC_HOOK_INTR, intr)
     mu.emu_start(CAVE, BACK, count=500)
     pc = mu.reg_read(UC_ARM64_REG_PC)
-    same = all(mu.reg_read(UC_ARM64_REG_X0 + i) == regs[i] for i in range(9))
+    same = all(mu.reg_read(UC_ARM64_REG_X0 + i) == regs[i] for i in range(9))   # x8 too: a method's indirect result
     kept = all(mu.reg_read(UC_ARM64_REG_X0 + i) == regs[i] for i in range(18, 29))
     out = dict(pc=pc, svcs=svcs, msg=msg, same=same, kept=kept,
                fp=mu.reg_read(UC_ARM64_REG_X29) == 0x2929 and mu.reg_read(UC_ARM64_REG_X30) == 0x3030,

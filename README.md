@@ -29,6 +29,8 @@ Download `TrophyScout.nro` from the [Releases](https://github.com/Imp3r1us/Troph
    A dumped `main` also works: `sdmc:/switch/TrophyScout/games/<TITLEID>/main` (or `.../input/`).
    Every step is logged in `sdmc:/switch/TrophyScout/log.txt`.
 4. **A** analyzes, **L / R** switch tabs, **Up / Down** scroll, **Left / Right** page, **B** goes back.
+   **R** on the game list gets the game's Steam achievement list (needs internet; see below).
+   **L** on the game list opens the memory search in the running game (see below).
 
 Files (`sdmc:/switch/TrophyScout/`):
 
@@ -75,12 +77,39 @@ matches each entry to what it found (enum values, ids), then uses the real names
 draft, the hook's TrophyNX list, the report and the Achievements tab. Entries it can't find are added to
 the draft as "not found in the Switch code", so you see what's left to cover.
 
-Steam (no API key needed; only the game's name or app id is sent to Steam):
+**Steam, on the console (0.16.0):** press **R** on the game list. TrophyScout searches Steam's store by the
+game's name (trademark signs and "for Nintendo Switch" dropped) and takes the one exact title (or the only result).
+Several are never guessed: a menu lists Steam's results, **A** takes the selected one, **X** opens the keyboard
+to search another name (when the Switch title differs from Steam's), **B** cancels. Then it reads the
+community achievements page and writes `lists/<TID>.txt`, the same file as `fetch_steam.py` (an older one is
+kept as `.txt.bak`; `maps/<TID>.txt` on the SD card is applied too). libcurl with the system's TLS; only the
+game's name or app id is sent to Steam. Then press **A**.
+
+**Steam, on a PC** (no API key needed; only the game's name or app id is sent to Steam):
 
     python tools/fetch_steam.py "COCOON" --tid 01002E700C366000
 
 then copy `lists/01002E700C366000.txt` to `sdmc:/switch/TrophyScout/lists/` and analyse the game again.
 `--key` (or `STEAM_API_KEY`) uses Steam's Web API instead of the community page.
+
+**Reverse search (0.16.0).** Matching starts from what the analysis found (enum members, ids). The reverse search
+starts from the list: every string the analysis reads (main's ASCII and UTF-16 strings, il2cpp names and literals,
+GameMaker strings, the game's files) is searched for each entry's id, its name and its description (one pass, an
+Aho-Corasick automaton over all of them). The **List** tab, the report's "Reverse search" section and the batch
+report's `external_lists.reverse_search` say where each entry shows up, so an entry is located even when its id
+doesn't look like an achievement (SUPERHOT: all 11, `bullet_to_bullet`, `AchievementJumpKill`; Slay the Spire,
+TowerFall, Ultimate Chicken Horse: all of them, none matched before). Rules that keep it clean on the corpus:
+
+- ids count inside longer strings with two words or more (`ACH_AC13` in `AddProgressToAC13`); one-word ids
+  (`PROTECTED`) only as the whole string, never in `_IsUserProtected`; an id followed by a number is another
+  (`ACH_BOSS` is not in `ACH_BOSS_2`); formats (`ACHIEVEMENT_%02d`) are skipped;
+- names and descriptions count in prose, on words as written (not `TheCollector`), and only when they make up
+  most of the string (not "The End?" in a .NET error message);
+- the identifier beside a name in the game's files (a localisation table: `TROPHY_17_TITLE`, `STR_NOHIT_DESC`)
+  is the game's **key** for it; without its `_NAME` / `_DESC` part it can match an enum member or id left unmatched
+  (`"text"` matches). main's own strings are packed together whatever they belong to, so neighbours there don't count.
+
+Entries matched to nothing but seen somewhere go into the draft with `"_seen_at"` and `"_game_key"`.
 
 PS4 or anything else: write `sdmc:/switch/TrophyScout/lists/<TID>.txt` yourself, one achievement a line:
 
@@ -141,7 +170,10 @@ The **Hook** tab shows what was found. Press **Y twice** to install (or uninstal
 `switch/TrophyNX/games/<id>.json`: added to the list already there, not replacing it. TrophyNX takes one rule
 per achievement, so one the list already has keeps its own rule (the hook's is kept beside it as `_hook_rule`,
 which TrophyNX ignores), one without a rule takes the hook's, and the others are added with
-`"_source": "trophyscout-hook"`. Uninstall takes out exactly that; the list as it was before installing is
+`"_source": "trophyscout-hook"`. A by-name hook that matched a PC list adds only that list's achievements,
+once each: names that matched none keep their bit in the patch but stay out of TrophyNX's list, and a second
+name for the same achievement goes beside the first one's rule as `_hook_alt_rules` (0.16.0). Uninstall
+takes out exactly that; the list as it was before installing is
 also copied to `.json.bak`. Restart the game afterwards. The same files
 plus a README are always written to `switch/TrophyScout/hooks/<id>/`.
 
@@ -282,6 +314,13 @@ after the Switch's own candidates. An achievement object's id may also be anothe
 `XboxAch_ID`, `GogAchievementName`) when it has no plain `Id` / `Key`. No corpus game needs either yet (SIGNALIS's
 GDK unlock is called only by the SDK's sample script, and stays out).
 
+**PS4 / PS5 trophy code in native ports (0.16.0).** The same rule now covers native games' exported symbols
+(`PS4Trophies::UnlockTrophy`, `TrophyManagerOrbis::Unlock`...; Sony SDK words `orbis`, `prospero`, `sony`, `sceNp`
+count as another platform): kept, after every other candidate, when a function that isn't another platform's calls
+it. One that nothing calls was disabled for the Switch: the Hook tab's log says so, since a hook there would never
+run. A survey of the 19 corpus games found no PS4/PS5 unlock code left in any Switch build: Unity compiles it out
+(`#if UNITY_PS4`), and native ports don't link Sony's trophy library.
+
 **Direct report to TrophyNX (0.15.20).** The hook still sets its bit, and now, the first time a bit goes from 0 to 1,
 it also tells TrophyNX's live module directly: it connects to the module's `tnx:hook` port and sends the game's
 build, the bit's place and its mask (one message, closed at once). The module (sys-trophynx 0.32.0 or later) unlocks
@@ -295,6 +334,12 @@ TrophyNX's live module is listening on `tnx:hook` (TrophyNX 0.37.0 or later): un
 they say so and that the bits still work, through the memory rules, with Atmosphere's cheats on. `hook.txt` records
 whether the patch carries the direct report. TrophyNX 0.37.0+ also warns, once per game version, when the game was
 updated and its TrophyScout patch is for the old version: analyze the game again to make a new one.
+
+**Direct report fixed (0.16.0).** Patches made by 0.15.20 and 0.15.21 connected to `tnx:hook` but sent an empty
+report (offset and mask 0), which TrophyNX ignores: the console's kernel clears registers x8-x17 on return from every
+system call, and the routine kept the bit's place there. The routine now keeps them (and the game's x8) on the stack.
+Unlocks still came through the memory rules; make the hook again to get instant reports. TrophyNX's log says
+`that report comes from a TrophyScout 0.15.20-0.15.21 patch` when it receives one.
 
 **Checking that it works, on the console.** Start the game, press HOME, open TrophyScout from the album
 and press **-** on the game list. Through Atmosphère's cheat service (`dmnt:cht`) it reads the running
@@ -331,6 +376,35 @@ rewrites, and a bare `ret`). The enum names are only a draft: rename them in the
 
 On a PC: `sh tests/hook_games.sh` makes the hooks for every `switch-output/work/<id>/` that has a
 `main_copy.nso` (Unity games also need `global-metadata.dat` there).
+
+## Memory search (no hook, unreadable save)
+
+For games with no unlock to hook and a save TrophyScout can't read (JoJo's Bizarre Adventure: All-Star Battle R
+encrypts its whole `JOJOASB.S` with AES; Persona 5 Royal, Octopath Traveler), whose achievements are mostly
+counters in RAM. Open TrophyScout from the album over the running game and press **L**:
+
+- **search** a value you can see (u8 / u16 / u32) or an unknown one (a snapshot of the memory on the SD card),
+  in main's data, the heap or both;
+- **refine** after each return to the game: equal to, increased, increased by, decreased, decreased by,
+  changed, unchanged. TrophyScout closes when you go back to the game: the search is kept in
+  `sdmc:/switch/TrophyScout/memsearch/<TITLEID>/` (12-byte records streamed in 1 MB pieces: fits in applet mode);
+- the **candidates** show as `main+offset` or `heap+offset` with their values then and now;
+- **pointer paths** for a heap value: main's data and the heap are searched for pointers that lead to it, up
+  to 4 levels and a chosen largest offset (`[[main+X]+Y]+Z`, TrophyNX's address syntax), shortest first; after
+  a game restart, typing the value on screen keeps the paths that still read it;
+- **A** on a candidate or a path writes a TrophyNX `memory` rule (`value_type`, `cmp: ">="`, the target from
+  the achievement's description, `builds` keyed by the first 16 hex digits of main's build id; a u32 pointer
+  path also gets `"max": 9999999` so a pointer read during a loading screen can't unlock it) for an achievement
+  of the game's TrophyNX list or Steam list (**R**), into `switch/TrophyNX/games/<TITLEID>.json` like the hook
+  install: other achievements and rules kept, the list as it was in `.json.bak`, a replaced rule kept as
+  `_rule_before_memsearch` (`_hook_rule` for an unlock hook's), new achievements marked
+  `"_source": "trophyscout-memsearch"`. The same rule for another build adds that build.
+
+Limits: unsigned integers only (no floats), one value per rule with `>=` (edit the list for `==`, `&` or
+`all`); a snapshot of more than 4 GB is refused (use main only); more than 16 million candidates stop the
+search (use a wider type or a value other than 0 / 1); a search is tied to one game process. Not tested on
+hardware yet: the search, pointer and rule code is host-tested (`tests/memsearch_test.cpp`).
+Step by step: [docs/INSTALL.md](docs/INSTALL.md), 7b.
 
 ## Many games at once (PC batch)
 

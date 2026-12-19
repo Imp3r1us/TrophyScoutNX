@@ -140,10 +140,23 @@ void renderGameList(const std::vector<GameTarget>& targets,
                     fitText(cur.has_main ? cur.resolved_main_path : cur.source_path, 72).c_str());
     }
 
+    // A message too long for the top line (a Steam fetch's error, with the candidates) in full above the keys.
+    if (status_banner.size() > 78) {
+        moveToRow(37);
+        size_t pos = 0;
+        for (int row = 0; row < 5 && pos < status_banner.size(); ++row) {
+            size_t end = std::min(status_banner.size(), pos + 78);
+            const size_t sp = end < status_banner.size() ? status_banner.rfind(' ', end) : std::string::npos;
+            if (sp != std::string::npos && sp > pos) end = sp;
+            std::printf("\x1b[36m%s\x1b[0m\n", status_banner.substr(pos, end - pos).c_str());
+            pos = end;
+            while (pos < status_banner.size() && status_banner[pos] == ' ') ++pos;
+        }
+    }
     moveToRow(42);
     drawDivider('=');
     std::printf("\x1b[32m[Up/Down]\x1b[0m Move  \x1b[32m[A]\x1b[0m Analyze  \x1b[32m[X]\x1b[0m Keywords  \x1b[32m[Y]\x1b[0m Rescan  \x1b[32m[-]\x1b[0m Check game  \x1b[32m[+]\x1b[0m Exit\n");
-    std::printf("(* = main available: dumped file or read from the installed game)");
+    std::printf("\x1b[32m[R]\x1b[0m Steam list  \x1b[32m[L]\x1b[0m Memory search  (* = main available: dumped or read)");
     consoleUpdate(NULL);
 }
 
@@ -300,8 +313,9 @@ std::vector<ResultTab> buildResultTabs(const GameTarget& target,
         ach.lines.push_back("-- reference list: " + fitText(a.reference_source, 40) + " (? = guessed match) --");
         for (const auto& r : a.reference) {
             ach.lines.push_back(fitText(r.id.empty() ? r.name : r.id, 24) + "  " + fitText(r.name, 26) + "  " +
-                                (r.found.empty() ? std::string("NOT FOUND")
-                                                 : fitText(r.found, 20) + (r.how == "guess" ? " (?)" : "")));
+                                (!r.found.empty() ? fitText(r.found, 20) + (r.how == "guess" ? " (?)" : r.how == "text" ? " (key)" : "")
+                                 : r.seen_count ? std::string("only seen (List tab)")
+                                                : std::string("NOT FOUND")));
         }
     }
     if (!a.achievement_strings.empty()) {
@@ -310,6 +324,30 @@ std::vector<ResultTab> buildResultTabs(const GameTarget& target,
         for (const auto& s : a.achievement_strings) ach.lines.push_back(where(s) + "  " + fitText(s.text, 66));
     }
     tabs.push_back(std::move(ach));
+
+    // Reverse search: where each entry of the PC / PS4 list shows up in the game's strings.
+    if (!a.reference_source.empty()) {
+        ResultTab lst;
+        size_t seen = 0;
+        for (const auto& r : a.reference) seen += r.seen_count > 0;
+        lst.title = fmt("List %zu/%zu", seen, a.reference.size());
+        lst.lines.push_back("Where each achievement of " + fitText(a.reference_source, 40) + " shows up");
+        lst.lines.push_back("(its id, its name or its description, in main or the game's files)");
+        for (const auto& r : a.reference) {
+            lst.lines.push_back("");
+            lst.lines.push_back(fitText(r.name, 40) + (r.id.empty() ? "" : "  [" + fitText(r.id, 30) + "]") +
+                                (r.seen_count ? fmt("  seen %zu x", r.seen_count) : "  not seen"));
+            if (!r.found.empty()) lst.lines.push_back("    matched " + fitText(r.found, 40) + " (" + r.how + ")");
+            if (!r.key.empty()) lst.lines.push_back("    game key: " + fitText(r.key, 60));
+            for (const auto& x : r.seen) {
+                FoundString f;
+                f.segment = x.where;
+                f.address = x.offset;
+                lst.lines.push_back(fmt("    %-5s ", x.kind.c_str()) + where(f) + "  " + fitText(x.text, 50));
+            }
+        }
+        tabs.push_back(std::move(lst));
+    }
 
     ResultTab fn;
     fn.title = fmt("Funcs %zu", a.symbols.size());
@@ -430,7 +468,7 @@ ResultTab buildHookTab(const hook::Result* r, const std::string& why, const std:
         L.push_back("1. Install (Y twice), restart the game, go just before the moment.");
         L.push_back("2. HOME, open TrophyScout from the album, press - on the game list (snapshot).");
         L.push_back("3. Back in the game, do nothing for a few seconds, then - again (what always runs).");
-        L.push_back("4. Do the action (pet the cat...), then - again: the events that ran only then are listed.");
+        L.push_back("4. Earn the achievement (or do what it asks), then - again: what ran only then is listed.");
         L.push_back("Repeat 3-4 for each achievement. Uninstall when done (Y twice).");
         L.push_back("Then write switch/TrophyScout/events/<TID>.txt, one line per achievement:");
         L.push_back("  ACH_ID | function name as listed  (or main+0x... ), and analyze again.");
@@ -480,6 +518,111 @@ ResultTab buildHookTab(const hook::Result* r, const std::string& why, const std:
     L.push_back("How it was found:");
     for (const auto& l : r->log) addWrapped(L, "  " + l, 4);
     return t;
+}
+
+void renderSteamPick(const std::string& game_name,
+                     const std::string& term,
+                     const std::vector<steam::App>& apps,
+                     size_t selected,
+                     const std::string& message,
+                     size_t keyword_count,
+                     bool applet_mode) {
+    renderHeader("Steam list: which game is it?", keyword_count, applet_mode);
+    std::printf("Game   : %s\n", fitText(game_name, 70).c_str());
+    std::printf("Search : \"%s\" - %zu result(s) on Steam\n", fitText(term, 50).c_str(), apps.size());
+    drawDivider('-');
+    constexpr size_t kRows = 28;
+    const size_t first = selected >= kRows ? selected - kRows + 1 : 0;
+    if (apps.empty()) std::printf("\n\x1b[33mNo Steam game found. Press X to search another name.\x1b[0m\n");
+    for (size_t i = first; i < apps.size() && i < first + kRows; ++i) {
+        const std::string line = fmt("%-10lld %s", apps[i].id, apps[i].name.c_str());
+        if (i == selected) std::printf("\x1b[7m> %-76s\x1b[0m\n", fitText(line, 76).c_str());
+        else std::printf("  %s\n", fitText(line, 76).c_str());
+    }
+    if (!message.empty()) {
+        moveToRow(37);
+        size_t pos = 0;
+        for (int row = 0; row < 5 && pos < message.size(); ++row) {
+            size_t end = std::min(message.size(), pos + 78);
+            const size_t sp = end < message.size() ? message.rfind(' ', end) : std::string::npos;
+            if (sp != std::string::npos && sp > pos) end = sp;
+            std::printf("\x1b[36m%s\x1b[0m\n", message.substr(pos, end - pos).c_str());
+            pos = end;
+            while (pos < message.size() && message[pos] == ' ') ++pos;
+        }
+    }
+    moveToRow(42);
+    drawDivider('=');
+    std::printf("\x1b[32m[Up/Down]\x1b[0m Move  \x1b[32m[A]\x1b[0m Get this game's list  \x1b[32m[X]\x1b[0m Search another name  "
+                "\x1b[32m[B]\x1b[0m Back\n");
+    std::printf("Only the name you search is sent to Steam.");
+    consoleUpdate(NULL);
+}
+
+void renderPanel(const std::string& subtitle,
+                 const std::vector<std::string>& top,
+                 const std::vector<std::string>& items,
+                 size_t selected,
+                 const std::string& message,
+                 const std::string& keys,
+                 size_t keyword_count,
+                 bool applet_mode) {
+    renderHeader(subtitle.c_str(), keyword_count, applet_mode);
+    for (size_t i = 0; i < top.size() && i < 10; ++i) std::printf("%s\n", fitText(top[i], 78).c_str());
+    drawDivider('-');
+    const size_t used = std::min<size_t>(top.size(), 10) + 4;   // header (3) + divider
+    const size_t rows = used < 35 ? 35 - used : 1;
+    const size_t first = selected < items.size() && selected >= rows ? selected - rows + 1 : 0;
+    for (size_t i = first; i < items.size() && i < first + rows; ++i) {
+        if (i == selected) std::printf("\x1b[7m> %-76s\x1b[0m\n", fitText(items[i], 76).c_str());
+        else std::printf("  %s\n", fitText(items[i], 76).c_str());
+    }
+    if (items.size() > first + rows) std::printf("  ... %zu more\n", items.size() - first - rows);
+    if (!message.empty()) {
+        moveToRow(37);
+        size_t pos = 0;
+        for (int row = 0; row < 5 && pos < message.size(); ++row) {
+            size_t end = std::min(message.size(), pos + 78);
+            const size_t nl = message.find('\n', pos);
+            if (nl != std::string::npos && nl < end) end = nl;
+            const size_t sp = end < message.size() && message[end] != '\n' ? message.rfind(' ', end) : std::string::npos;
+            if (sp != std::string::npos && sp > pos) end = sp;
+            std::printf("\x1b[36m%s\x1b[0m\n", message.substr(pos, end - pos).c_str());
+            pos = end;
+            while (pos < message.size() && (message[pos] == ' ' || message[pos] == '\n')) ++pos;
+        }
+    }
+    moveToRow(42);
+    drawDivider('=');
+    std::printf("%s", keys.c_str());
+    consoleUpdate(NULL);
+}
+
+bool keyboard(const std::string& header, const std::string& initial, std::string& out, std::string& why) {
+    SwkbdConfig kbd;
+    Result rc = swkbdCreate(&kbd, 0);
+    if (R_FAILED(rc)) {
+        why = "the keyboard isn't available here (opened from the album? start TrophyScout over a game, holding R)";
+        return false;
+    }
+    swkbdConfigMakePresetDefault(&kbd);
+    swkbdConfigSetHeaderText(&kbd, header.c_str());
+    swkbdConfigSetInitialText(&kbd, initial.c_str());
+    swkbdConfigSetStringLenMax(&kbd, 120);
+    char buf[512] = {0};
+    rc = swkbdShow(&kbd, buf, sizeof(buf));
+    swkbdClose(&kbd);
+    if (R_FAILED(rc)) {
+        why = "the keyboard was closed, or can't open here (from the album: start TrophyScout over a game, holding R)";
+        return false;
+    }
+    out = buf;
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    if (out.empty()) {
+        why = "no name typed";
+        return false;
+    }
+    return true;
 }
 
 void renderError(const std::string& game_name,
