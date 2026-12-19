@@ -26,6 +26,10 @@ namespace {
 constexpr u32 kCaveInstructions = 17;
 constexpr u64 kCaveStride = 80;          // up to 19 instructions, 16-aligned
 constexpr size_t kMaxHooks = 4;
+// Unity: the game's own layer and the console's can both be candidates (SUPERHOT: Achievement.Report reaches
+// SystemAchievement.Report only when the console's table has the id), so a few more hooks; they drop again when
+// the names don't fit after .text.
+constexpr size_t kMaxIl2cppHooks = 6;
 constexpr u32 kMaxValue = 4094;          // the range check is a 12-bit compare
 
 struct Image {
@@ -2791,7 +2795,7 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
     }
     }   // il2cpp
     std::stable_sort(best.begin(), best.end(), [](const Candidate& a, const Candidate& b) { return a.rank > b.rank; });
-    if (best.size() > kMaxHooks) best.resize(kMaxHooks);
+    if (best.size() > kMaxIl2cppHooks) best.resize(kMaxIl2cppHooks);
     const bool by_name = !ids.empty();
 
     // Memory: counter (u32) [+ last hash (u32)] + one bit per achievement.
