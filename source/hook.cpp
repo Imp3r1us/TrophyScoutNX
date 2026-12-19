@@ -788,7 +788,7 @@ u64 thunkFinalCall(const Image& img, u64 thunk) {
 
 } // namespace
 
-std::vector<u32> reportCode(u64 at, const std::string& build_id_hex) {
+std::vector<u32> reportCode(u64 at, const std::string& build_id_hex, u64 status) {
     std::vector<u32> c;
     if (build_id_hex.size() < 16) return c;
     u8 build[8];
@@ -802,6 +802,19 @@ std::vector<u32> reportCode(u64 at, const std::string& build_id_hex) {
     // Frame: [sp] x0 x1, [sp+16] x8 x13 (mask), [sp+32] offset, [sp+40] session.
     c.push_back(0xA9BD07E0u);                                              // stp  x0, x1, [sp, #-48]!
     c.push_back(0xA90137E8u);                                              // stp  x8, x13, [sp, #16]
+    // The status words (x11, recomputed after each svc): attempts, the connect's result, the send's result.
+    auto statusPage = [&] {
+        const s64 pg = static_cast<s64>((status & ~0xFFFull) - (pc() & ~0xFFFull)) / 4096;
+        c.push_back(0x90000000u | ((static_cast<u32>(pg) & 3) << 29) | (((static_cast<u32>(pg) >> 2) & 0x7FFFF) << 5) | 11);
+    };
+    const u32 slo = static_cast<u32>(status & 0xFFF) / 4;
+    auto statusStore = [&](u32 word) { c.push_back(0xB9000000u | ((slo + word) << 10) | (11u << 5) | 0); };   // str w0, [x11, #..]
+    if (status) {
+        statusPage();
+        c.push_back(0xB9400000u | (slo << 10) | (11u << 5) | 12);   // ldr  w12, [x11, #status]
+        c.push_back(0x1100058Cu);                                   // add  w12, w12, #1
+        c.push_back(0xB9000000u | (slo << 10) | (11u << 5) | 12);   // str  w12, [x11, #status]
+    }
     const s64 page = (0 - static_cast<s64>(pc() & ~0xFFFull)) / 4096;     // adrp x10, main (offset 0)
     c.push_back(0x90000000u | ((static_cast<u32>(page) & 3) << 29) | (((static_cast<u32>(page) >> 2) & 0x7FFFF) << 5) | 10);
     c.push_back(0xCB0A012Fu);                                              // sub  x15, x9, x10: the byte's main offset
@@ -809,6 +822,7 @@ std::vector<u32> reportCode(u64 at, const std::string& build_id_hex) {
     lits.emplace_back(c.size(), 0);
     c.push_back(0x10000001u);                                              // adr  x1, "tnx:hook"
     c.push_back(0xD40003E1u);                                              // svc  0x1F ConnectToNamedPort
+    if (status) statusPage(), statusStore(1);                              // its result
     const size_t cbnz = c.size();
     c.push_back(0x35000000u);                                              // cbnz w0, out (no port)
     c.push_back(0xF90017E1u);                                              // str  x1, [sp, #40]: the session
@@ -828,6 +842,7 @@ std::vector<u32> reportCode(u64 at, const std::string& build_id_hex) {
     c.push_back(0xB9401BEBu); str(11, 40);                                 // ldr w11, [sp, #24]: mask
     c.push_back(0xF94017E0u);                                              // ldr  x0, [sp, #40]
     c.push_back(0xD4000421u);                                              // svc  0x21 SendSyncRequest
+    if (status) statusPage(), statusStore(2);                              // its result
     c.push_back(0xF94017E0u);                                              // ldr  x0, [sp, #40]
     c.push_back(0xD40002C1u);                                              // svc  0x16 CloseHandle
     c[cbnz] |= (static_cast<u32>(c.size() - cbnz) & 0x7FFFF) << 5;
@@ -2889,6 +2904,9 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
         r.resync.clear();
         r.reenabled.clear();
         const u64 report = with_report ? cave_start : 0;
+        // The report's status words after the bits, when they fit in the free memory after .bss.
+        const u64 status = (r.bits + (nbits + 7) / 8 + 15) & ~15ull;
+        r.report_status = report && status + 12 <= ram_end ? status : 0;
         const char magic[] = "IPS32";
         r.ips.assign(magic, magic + 5);
         if (spare_entry) {
@@ -2899,7 +2917,7 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
         u64 next = cave_start;
         if (report) {
             std::vector<u8> bytes;
-            for (u32 w : reportCode(report, r.build_id)) put32(bytes, w);
+            for (u32 w : reportCode(report, r.build_id, r.report_status)) put32(bytes, w);
             ipsRecord(r.ips, report, bytes);
             next += kReportSize;
         }
@@ -5238,6 +5256,7 @@ std::string infoText(const Result& r) {
     o += std::string("by_name ") + (r.by_name ? "1" : "0") + "\n";
     if (r.record) o += "record 1\n";
     if (!r.record) o += std::string("report ") + (hasReport(r) ? "1" : "0") + "\n";
+    if (r.report_status && hasReport(r)) o += "report_status " + hexOf(r.report_status) + "\n";
     for (const auto& h : r.hooks) {
         const u32 branch = 0x14000000u | (static_cast<u32>((static_cast<s64>(h.cave) - static_cast<s64>(h.address)) / 4) & 0x3FFFFFFu);
         o += "hook " + hexOf(h.address) + " " + hexOf(branch) + " " + h.method + "\n";
@@ -5266,6 +5285,7 @@ bool parseInfo(const std::string& text, Info& out, std::string& why) {
         else if (key == "by_name") out.by_name = rest == "1";
         else if (key == "record") out.record = rest == "1";
         else if (key == "report") out.report = rest == "1" ? 1 : 0;
+        else if (key == "report_status") out.report_status = std::strtoull(rest.c_str(), nullptr, 0);
         else if (key == "hook") {
             char* end = nullptr;
             const u64 addr = std::strtoull(rest.c_str(), &end, 0);

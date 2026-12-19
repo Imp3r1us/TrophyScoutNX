@@ -196,6 +196,13 @@ int runHookTests() {
         HCHECK(rep[40] == 0x3A786E74u && rep[41] == 0x6B6F6F68u && rep[42] == 0);            // "tnx:hook"
         HCHECK(rep[43] == 0x48584E54u && rep[44] == 0xCF0D70A5u && rep[45] == 0x4A23A522u);  // 'TNXH', build id
         HCHECK(hook::reportCode(0x266A4D0, "").empty());
+        // With status words (0.16.5): attempts counted first, each svc's result stored right after it.
+        const std::vector<u32> st = hook::reportCode(0x266A4D0, "A5700DCF22A5234A", 0x3CA3490);
+        HCHECK(st.size() * 4 == hook::kReportSize);
+        HCHECK(st[2] == 0xB000B1CBu && st[3] == 0xB944916Cu && st[4] == 0x1100058Cu && st[5] == 0xB904916Cu);
+        const auto svc1f = std::find(st.begin(), st.end(), 0xD40003E1u), svc21 = std::find(st.begin(), st.end(), 0xD4000421u);
+        HCHECK(svc1f != st.end() && svc1f[1] == 0xB000B1CBu && svc1f[2] == 0xB9049560u);   // adrp x11; str w0, [x11, #0x494]
+        HCHECK(svc21 != st.end() && svc21[1] == 0xB000B1CBu && svc21[2] == 0xB9049960u);   // str w0, [x11, #0x498]
         // Plain cave + tst before the orr + 5 after the strb; the bounds check skips them all.
         const std::vector<u32> plain = hook::caveCode(0x266A590, 0x3CA3480, 0x3CA3484, 1, 40, 0xD10083FF, 0x364624);
         const std::vector<u32> rc = hook::caveCode(0x266A590, 0x3CA3480, 0x3CA3484, 1, 40, 0xD10083FF, 0x364624, 0x266A4D0);

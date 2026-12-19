@@ -358,6 +358,20 @@ ui::ResultTab run(std::string& title) {
     Result port_rc = 0;
     const tnxport::State port = tnxport::probe(&port_rc);
     L.push_back(tnxport::line(port, port_rc, info.report != 0));   // -1: an older hook.txt, may have it
+    if (info.report_status) {   // what the game got from the kernel when the hook reported (0.16.5+)
+        u32 st[3] = {};
+        readMemory(meta.main_nso.base + info.report_status, st, sizeof(st));
+        if (st[0] == 0) {
+            L.push_back("Direct report: not tried yet (it runs when a new achievement is recorded).");
+        } else {
+            char b[128];
+            std::snprintf(b, sizeof(b), "Direct report: tried %u time(s); last connection 0x%X, last send 0x%X (0 = ok).",
+                          st[0], st[1], st[2]);
+            L.push_back(b);
+            if (st[1] == 0xE401) L.push_back("  0xE401: TrophyNX's port wasn't there (live module not running).");
+            else if (st[1]) L.push_back("  The game couldn't connect to TrophyNX's port: send this line with the logs.");
+        }
+    }
     dmnt::close();
     return t;
 }
