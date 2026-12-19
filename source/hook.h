@@ -31,6 +31,7 @@ struct Target {
     u64 cave = 0;            // where its cave code goes
     s32 id_field = -1;       // >= 0: the register holds an object; its id (System.String) is at this offset
     s32 require_true = -1;   // >= 0: counts only when this register (a bool parameter) is true
+    bool mid = false;        // hooked inside a function (not at its entry): the cave keeps x8-x17 and the flags
 };
 
 struct Achievement {
@@ -189,6 +190,11 @@ std::vector<u32> recordCaveCode(u64 cave, u64 slot, u32 displaced, u64 back);
 std::vector<u32> eventCaveCode(u64 cave, u64 counter, u64 bits, u32 bit, u32 displaced, u64 back, u64 report = 0);
 std::vector<u32> caveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, u32 limit, u32 displaced, u64 back,
                           u64 report = 0);
+// caveCode for a hook inside a function, where x8-x17 and the flags may be live: they are kept on the stack (0x60
+// bytes below sp) around it, and restored before the moved instruction. That instruction must not be PC-relative
+// and arg_register must not be x9-x13 (the cave's own).
+std::vector<u32> midCaveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, u32 limit, u32 displaced, u64 back,
+                             u64 report = 0);
 std::vector<u32> stringCaveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, const std::vector<u32>& table,
                                 u32 displaced, u64 back, s32 id_field = -1, s32 require_true = -1, u64 report = 0);
 u32 stringHash(const std::string& utf8);

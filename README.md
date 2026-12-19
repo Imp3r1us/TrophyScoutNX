@@ -209,6 +209,14 @@ Not hookable automatically (checked): native games (their unlock code is game-sp
 builds an id table at startup, 01001DC025BC4000's `Achievements` class is never called), OCTOPATH II (its
 achievements are labels, no id enum), It Takes Two (AngelScript), DAVE THE DIVER (an event counter enum).
 
+**Unreal games that unlock from their own C++ code (0.16.2)**: some games keep an achievement enum but no
+Blueprint function takes it (GTA: The Trilogy - Definitive Edition: the game queues the value and a per-frame
+function unlocks it). Enums whose members have no `Type::` prefix are read too (`FIRST_DAY_ON_THE_JOB`). The
+hook then goes where the game turns the value into its name: a function that looks the enum up by name and checks
+the value against the enum's last one (`cmp w19, #134; b.gt`). That spot is inside the function, so its hook code
+keeps every register it could disturb (x8-x17 and the flags) and puts them back. GTA Trilogy: 135 achievements for
+the one title (San Andreas 0-47, Vice City 48-90, GTA III 91-134), hooked at main+0x9AE0D0 (w19). Not tested in game.
+
 **Unreal games without an achievement enum (0.15.7)**: the engine's own Blueprint node
 `WriteAchievementProgress` is hooked when the game has it, and the achievement's name (an FName) is read
 from the engine's name pool inside the hook (found in main: every inlined name lookup points to it), then

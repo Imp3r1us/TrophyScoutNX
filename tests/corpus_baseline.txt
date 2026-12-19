@@ -56,6 +56,9 @@
 0100C3801C786000|list|app|hook: 85 names (Unreal FName)|0x9472CC w2
 0100C3801C786000|list|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
 0100C3801C786000|nolist|record|hook: 37 functions|WriteAchievementProgress,SetFinishOnMessageWithId...
+0100C3C012718000|nolist|app|hook: 135 Achievements|0x9AE0D0 w19
+0100C3C012718000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+0100C3C012718000|nolist|record|hook: 33 functions|WriteAchievementProgress,SetSolverActive...
 0100D810170D0000|nolist|app|none|the game unlocks achievement objects by their id, but no ids are known: add its PC list (tools/fetch_steam.py)
 0100D810170D0000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
 0100D810170D0000|list|app|hook: 35 names (System.String)|0x2138730 w0

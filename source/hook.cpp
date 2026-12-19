@@ -482,6 +482,47 @@ void unrealReflection(const Image& img, std::vector<UeEnum>& enums, std::vector<
             }
         }
     }
+    // UENUMs of the plain C++ form (UEnum::ECppForm::Regular) name their members without "Type::" (GTA Trilogy's
+    // Achievements: "FIRST_DAY_ON_THE_JOB", 91): they are read from UHT's FEnumParams {OuterFunc (code),
+    // DisplayNameFunc (code or null), NameUTF8, CppTypeUTF8, EnumeratorParams, int32 NumEnumerators, ...}.
+    std::vector<std::pair<u64, u64>> rel(img.relative.begin(), img.relative.end());
+    std::sort(rel.begin(), rel.end());
+    auto target = [&](u64 slot) -> u64 {
+        auto it = std::lower_bound(rel.begin(), rel.end(), std::pair<u64, u64>(slot, 0));
+        return it != rel.end() && it->first == slot ? it->second : 0;
+    };
+    auto plainIdent = [&](u64 at) {
+        if (at < img.ro_off || at >= ro_end) return std::string();
+        const std::string s = cstrAt(img, at, 160);
+        if (s.empty() || (s[0] >= '0' && s[0] <= '9')) return std::string();
+        for (char c : s) {
+            if (!identChar(c)) return std::string();
+        }
+        return s;
+    };
+    for (const auto& r : rel) {
+        if ((r.first & 7) || r.second < img.text_off || r.second >= text_end) continue;   // OuterFunc
+        const u64 s = r.first;
+        const u64 display = target(s + 8);
+        if (display ? (display < img.text_off || display >= text_end) : img.rd64(s + 8) != 0) continue;
+        const std::string name = plainIdent(target(s + 16));
+        if (name.empty() || plainIdent(target(s + 24)).empty()) continue;
+        const u64 arr = target(s + 32);
+        const u32 n = img.rd32(s + 40);
+        if (!arr || n < 2 || n > 4096 || relocated(s + 40)) continue;
+        if (std::any_of(enums.begin(), enums.end(), [&](const UeEnum& e) { return e.name == name; })) continue;
+        UeEnum e{name, {}};
+        for (u32 i = 0; i < n; ++i) {
+            const std::string member = plainIdent(target(arr + 16ull * i));
+            const s64 v = static_cast<s64>(img.rd64(arr + 16ull * i + 8));
+            if (member.empty() || relocated(arr + 16ull * i + 8) || v < -1 || v > (1 << 20)) {
+                e.members.clear();
+                break;
+            }
+            e.members.push_back(il2cpp::EnumMember{member, v});
+        }
+        if (e.members.size() == n) enums.push_back(e);
+    }
 }
 
 // Sorted (slot, target) relocations, for lookups.
@@ -577,11 +618,25 @@ std::vector<UeEnum> ueAchievementEnums(const std::vector<UeEnum>& enums, std::ve
         std::vector<il2cpp::EnumMember> members;
         bool bytes = true;
         size_t counts = 0;
+        s64 lo = INT64_MAX, hi = INT64_MIN;
+        for (const auto& m : e.members) {
+            lo = std::min(lo, m.value);
+            hi = std::max(hi, m.value);
+        }
+        // A sentinel word alone (None, MAX) is a marker anywhere; as a prefix or suffix only at either end of the
+        // values (NUM_ACHIEVEMENTS last), since achievements are named that way too (FIRST_DAY_ON_THE_JOB,
+        // ALL_DRESSED_UP_FOR_SAN_FIERRO).
+        auto marker = [&](const il2cpp::EnumMember& m) {
+            if (!analyzer::isSentinelMember(m.name)) return false;
+            const std::string ml = lower(m.name);
+            const bool word = ml.find('_') == std::string::npos || ml.compare(0, 3, "max") == 0;
+            return word || m.value == lo || m.value == hi;
+        };
         for (const auto& m : e.members) {
             if (m.value > 255) bytes = false;
             const std::string ml = lower(m.name);
             if (contains(ml, "count") || contains(ml, "value") || contains(ml, "num")) ++counts;
-            if (!analyzer::isSentinelMember(m.name) && !contains(ml, "_max") && m.value >= 0) members.push_back(m);
+            if (!marker(m) && !contains(ml, "_max") && m.value >= 0) members.push_back(m);
         }
         // Members after COUNT / MAX (VERIFY, REMOVE = 255) are markers, not achievements.
         s64 end = INT64_MAX;
@@ -1057,6 +1112,27 @@ std::vector<u32> caveCode(u64 cave, u64 counter, u64 bits, u32 a, u32 limit, u32
     c.push_back(0x39000000u | (bits_off << 10) | (9 << 5) | 11);                         // strb w11, [x9, #4]
     appendReport(c, cave, report, bits_off);
     appendMoved(c, cave, displaced, back - 4, back);                                 // the moved instruction, b back
+    return c;
+}
+
+std::vector<u32> midCaveCode(u64 cave, u64 counter, u64 bits, u32 a, u32 limit, u32 displaced, u64 back, u64 report) {
+    auto pair = [](u32 base, u32 r1, u32 off) { return base | ((off / 8) << 15) | ((r1 + 1) << 10) | (31u << 5) | r1; };
+    std::vector<u32> c;
+    c.push_back(0xD10183FFu);                                   // sub  sp, sp, #0x60
+    for (u32 k = 0; k < 5; ++k) c.push_back(pair(0xA9000000u, 8 + 2 * k, 16 * k));   // stp x8+2k, x9+2k, [sp, #16k]
+    c.push_back(0xD53B4209u);                                   // mrs  x9, nzcv
+    c.push_back(0xF9000000u | (10u << 10) | (31u << 5) | 9);    // str  x9, [sp, #80]
+    const size_t saved = c.size();
+    // The plain cave, placed after the saves; its last two words (the moved instruction, b back) are replaced: its
+    // "done" branch lands where they were, now the restores.
+    std::vector<u32> body = caveCode(cave + saved * 4, counter, bits, a, limit, displaced, back, report);
+    body.resize(body.size() - 2);
+    c.insert(c.end(), body.begin(), body.end());
+    c.push_back(0xF9400000u | (10u << 10) | (31u << 5) | 9);    // ldr  x9, [sp, #80]
+    c.push_back(0xD51B4209u);                                   // msr  nzcv, x9
+    for (u32 k = 5; k-- > 0;) c.push_back(pair(0xA9400000u, 8 + 2 * k, 16 * k));    // ldp
+    c.push_back(0x910183FFu);                                   // add  sp, sp, #0x60
+    appendMoved(c, cave, displaced, back - 4, back);            // the moved instruction, b back
     return c;
 }
 
@@ -1855,6 +1931,99 @@ static void addResync(const Image& img, const il2cpp::Metadata& md, Result& r, u
     }
 }
 
+// Unreal C++ games whose achievement enum no UFUNCTION takes (GTA Trilogy: the game's code queues the value, a
+// per-frame function unlocks it): the code that turns the value into its name looks the UEnum up by name
+// (FindObject<UEnum>(ANY_PACKAGE, TEXT("Achievements"))) and checks the value against the enum's last one
+// (cmp w19, #134; b.gt). The hook goes on the in-range path, inside that function, by number (register wV).
+// Functions are taken as the code between two prologues (stp ..., [sp, #-N]!) around the name's use.
+static std::vector<Target> ueRangeSites(const Image& img, const std::string& enum_name, s64 max_value,
+                                        std::vector<std::string>& log) {
+    std::vector<Target> out;
+    if (max_value < 1 || max_value >= static_cast<s64>(kMaxValue)) return out;
+    const u64 text_end = img.text_off + img.text_size;
+    // The name as a whole UTF-16 literal.
+    std::vector<u8> key(2, 0);
+    for (char ch : enum_name) {
+        key.push_back(static_cast<u8>(ch));
+        key.push_back(0);
+    }
+    key.push_back(0);
+    key.push_back(0);
+    std::set<u64> names;
+    const u8* begin = img.mem.data() + img.ro_off;
+    const u8* end = begin + img.ro_size;
+    for (const u8* p = begin; (p = std::search(p, end, key.begin(), key.end())) != end; ++p) {
+        const u64 at = static_cast<u64>(p - img.mem.data()) + 2;
+        if (!(at & 1)) names.insert(at);
+    }
+    if (names.empty()) return out;
+    // adrp + add to one of them.
+    std::vector<u64> refs;
+    for (u64 a = img.text_off; a + 4 <= text_end; a += 4) {
+        const u32 w = img.rd32(a);
+        if ((w & 0x9F000000u) != 0x90000000u) continue;
+        s64 imm = static_cast<s64>((((w >> 5) & 0x7FFFF) << 2) | ((w >> 29) & 3));
+        if (imm & (1 << 20)) imm -= (1 << 21);
+        const u64 page = (a & ~0xFFFull) + static_cast<u64>(imm << 12);
+        const u32 rd = w & 31;
+        for (int j = 1; j < 8; ++j) {
+            const u32 x = img.rd32(a + 4ull * j);
+            if ((x & 0xFFC00000u) == 0x91000000u && ((x >> 5) & 31) == rd) {
+                if (names.count(page + ((x >> 10) & 0xFFF))) refs.push_back(a);
+                break;
+            }
+        }
+    }
+    auto prologue = [&](u64 a) {   // stp xA, xB, [sp, #-N]!
+        const u32 w = img.rd32(a);
+        return (w & 0xFFC003E0u) == 0xA98003E0u && ((w >> 21) & 1);
+    };
+    std::set<u64> seen;
+    for (u64 ref : refs) {
+        u64 lo = ref;
+        while (lo > img.text_off && ref - lo < 0x8000 && !prologue(lo)) lo -= 4;
+        u64 hi = ref + 4;
+        while (hi < text_end && hi - ref < 0x8000 && !prologue(hi)) hi += 4;
+        for (u64 a = lo; a + 8 <= hi; a += 4) {
+            const u32 w = img.rd32(a), b = img.rd32(a + 4);
+            if ((w & 0x7FC0001Fu) != 0x7100001Fu || (b & 0xFF000010u) != 0x54000000u) continue;   // cmp wV/xV, #imm; b.cond
+            const s64 imm = (w >> 10) & 0xFFF;
+            const u32 v = (w >> 5) & 31, cond = b & 0xF;
+            u64 site = 0;
+            // Out of range taken (b.gt / b.hi #max, b.ge / b.hs #max+1): the next instruction is in range.
+            if (((cond == 0xC || cond == 0x8) && imm == max_value) || ((cond == 0xA || cond == 0x2) && imm == max_value + 1)) site = a + 8;
+            // In range taken (b.le / b.ls #max, b.lt / b.lo #max+1): its target is.
+            if (((cond == 0xD || cond == 0x9) && imm == max_value) || ((cond == 0xB || cond == 0x3) && imm == max_value + 1))
+                site = condTarget(b, a + 4);
+            if (!site || site >= text_end || !seen.insert(site).second) continue;
+            const u32 first = img.rd32(site);
+            const std::string what = "range check of " + enum_name + " in w" + std::to_string(v) + " at " + hexOf(a) +
+                                     " (function at " + hexOf(lo) + ", uses its name at " + hexOf(ref) + ")";
+            if (pcRelative(first)) {
+                log.push_back("  left out the " + what + ": its in-range path starts with a PC-relative instruction");
+                continue;
+            }
+            if ((v >= 9 && v <= 13) || v == 31) {
+                log.push_back("  left out the " + what + ": the value is in x9-x13, the hook's own registers");
+                continue;
+            }
+            Target t;
+            t.method = enum_name + " in-range path (" + hexOf(lo) + "+" + hexOf(site - lo) + ")";
+            t.address = site;
+            t.arg_register = v;
+            t.first_instruction = first;
+            t.mid = true;
+            log.push_back("  candidate " + what + ": hooked at " + hexOf(site) + ", inside the function");
+            out.push_back(t);
+        }
+    }
+    if (out.empty()) {
+        log.push_back("  no code checks a value against " + enum_name + "'s last one (" + std::to_string(max_value) + ") where it looks " +
+                      enum_name + " up by name (" + std::to_string(refs.size()) + " uses of the name)");
+    }
+    return out;
+}
+
 Result make(const std::string& main_nso, const std::vector<u8>& metadata, const std::vector<std::string>& string_ids) {
     Result r;
     Image img;
@@ -2021,6 +2190,17 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
             r.log.push_back("  candidate " + what + " at " + hexOf(addr) + " (thunk " + hexOf(c.first.thunk) + ", w" +
                             std::to_string(cand.t.arg_register) + ")" + (first == 0xD65F03C0u ? ", an empty stub on Switch" : ""));
             best.push_back(cand);
+        }
+        if (best.empty()) {
+            // No UFUNCTION takes it: the game's own C++ code unlocks by number (a range check where it names it).
+            s64 last = 0;
+            for (const auto& m : best_members) last = std::max(last, m.value);
+            for (const Target& t : ueRangeSites(img, best_enum, last, r.log)) {
+                Candidate cand;
+                cand.t = t;
+                cand.rank = 2;
+                best.push_back(cand);
+            }
         }
         if (best.empty()) {
             r.why = "no Unreal function that unlocks passes an achievement enum (see the log)";
@@ -2728,6 +2908,7 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
                                              t.address + 4, report)
                 : by_name ? stringCaveCode(t.cave, r.counter, r.bits, t.arg_register, table, t.first_instruction, t.address + 4, t.id_field,
                                            t.require_true, report)
+                        : t.mid ? midCaveCode(t.cave, r.counter, r.bits, t.arg_register, nbits, t.first_instruction, t.address + 4, report)
                         : caveCode(t.cave, r.counter, r.bits, t.arg_register, nbits, t.first_instruction, t.address + 4, report);
             next = (t.cave + code.size() * 4 + 15) & ~15ull;
             if (next > cave_end) {
@@ -5359,6 +5540,16 @@ bool verifyImage(const std::vector<u8>& mem, u64 text_off, u64 text_size, u64 ro
             else if (isBr(f) && w == f) back = true;
         }
         if (!back) problems.push_back(who + ": no way back from its cave to " + hexOf(t.address + 4));
+        // Inside a function: the cave keeps the live registers (sub sp first, add sp right before the moved one).
+        if (t.mid) {
+            bool restored = false;
+            for (u64 a = cave + 4; a + 8 <= code_hi && a < cave + 4 * 512 && !restored; a += 4) {
+                restored = rd(patched, a) == 0x910183FFu && rd(patched, a + 4) == f;
+            }
+            if (pcRelative(f) || rd(patched, cave) != 0xD10183FFu || !restored) {
+                problems.push_back(who + ": hooked inside a function, but its cave doesn't keep x8-x17 and the flags around it");
+            }
+        }
     }
     // 4. Memory: counter and bits in the free bytes after .bss, up to the page end.
     u64 nbits = 0;
