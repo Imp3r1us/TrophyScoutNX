@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <iterator>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -16,20 +18,15 @@ namespace memsearch {
 namespace {
 
 constexpr size_t kChunk = 0x100000;   // game memory read per call
-constexpr size_t kRecord = 12;        // candidates file: address u64, value u32 (little endian, like the console)
+
+// Candidates file record: address u64, then the value's bytes (4, or 8 for f64), little endian like the console.
+size_t valueBytes(Type t) { return typeSize(t) == 8 ? 8 : 4; }
+size_t recordSize(Type t) { return 8 + valueBytes(t); }
 
 std::string hexOf(u64 v) {
     char b[24];
     std::snprintf(b, sizeof(b), "%llX", static_cast<unsigned long long>(v));
     return b;
-}
-
-u32 load(const u8* p, int width) {
-    switch (width) {
-        case 1: return p[0];
-        case 2: return static_cast<u32>(p[0] | (p[1] << 8));
-        default: return static_cast<u32>(p[0] | (p[1] << 8) | (p[2] << 16)) | (static_cast<u32>(p[3]) << 24);
-    }
 }
 
 u64 load64(const u8* p) {
@@ -56,11 +53,11 @@ public:
         if (buf_.size() + n > kBuf) flush();
         buf_.insert(buf_.end(), b, b + n);
     }
-    void record(u64 addr, u32 value) {
-        u8 r[kRecord];
+    void record(u64 addr, u64 value, size_t value_bytes) {
+        u8 r[16];
         std::memcpy(r, &addr, 8);
-        std::memcpy(r + 8, &value, 4);
-        bytes(r, kRecord);
+        std::memcpy(r + 8, &value, value_bytes);   // little endian: the low bytes
+        bytes(r, 8 + value_bytes);
     }
     bool close() {
         flush();
@@ -81,9 +78,22 @@ private:
     std::vector<u8> buf_;
 };
 
-std::string tooMany(int width) {
+std::string tooMany(Type t) {
     return std::string("more than 16 million matches: search again with a value that isn't 0 or 1") +
-           (width < 4 ? ", or the u32 type" : "") + ", or main only (Scope)";
+           (typeSize(t) < 4 ? ", or the u32 type" : "") + ", or main only (Scope)";
+}
+
+// An integer value's bytes, for a search by bytes; false when the type can't hold it (nothing will match).
+bool encodeInt(Type t, double v, u64& raw) {
+    if (v != std::floor(v)) return false;
+    if (t == Type::S32) {
+        if (v < -2147483648.0 || v > 2147483647.0) return false;
+        raw = static_cast<u32>(static_cast<s32>(v));
+        return true;
+    }
+    if (v < 0 || v > typeMax(t)) return false;
+    raw = static_cast<u64>(v);
+    return true;
 }
 
 u64 totalSize(const std::vector<Region>& rs) {
@@ -167,33 +177,125 @@ std::string Bases::text(u64 a) const {
     }
 }
 
-bool validWidth(int w) { return w == 1 || w == 2 || w == 4; }
-const char* widthName(int w) { return w == 1 ? "u8" : w == 2 ? "u16" : "u32"; }
-u32 maxValue(int w) { return w == 1 ? 0xFFu : w == 2 ? 0xFFFFu : 0xFFFFFFFFu; }
+int typeSize(Type t) {
+    switch (t) {
+        case Type::U8: return 1;
+        case Type::U16: return 2;
+        case Type::F64: return 8;
+        default: return 4;
+    }
+}
+
+const char* typeName(Type t) {
+    switch (t) {
+        case Type::U8: return "u8";
+        case Type::U16: return "u16";
+        case Type::U32: return "u32";
+        case Type::S32: return "s32";
+        case Type::F32: return "f32";
+        case Type::F64: return "f64";
+    }
+    return "u32";
+}
+
+bool parseType(const std::string& s, Type& out) {
+    for (Type t : kTypes) {
+        if (s == typeName(t)) {
+            out = t;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool isFloat(Type t) { return t == Type::F32 || t == Type::F64; }
+bool isSigned(Type t) { return t == Type::S32 || isFloat(t); }
+
+double typeMax(Type t) {
+    switch (t) {
+        case Type::U8: return 255;
+        case Type::U16: return 65535;
+        case Type::U32: return 4294967295.0;
+        case Type::S32: return 2147483647.0;
+        default: return 999999999.999;
+    }
+}
+
+u64 loadRaw(const u8* p, Type t) {
+    u64 v = 0;
+    for (int i = typeSize(t) - 1; i >= 0; --i) v = (v << 8) | p[i];
+    return v;
+}
+
+double asNumber(u64 raw, Type t) {
+    switch (t) {
+        case Type::S32: return static_cast<s32>(static_cast<u32>(raw));
+        case Type::F32: {
+            const u32 b = static_cast<u32>(raw);
+            float f;
+            std::memcpy(&f, &b, 4);
+            return f;
+        }
+        case Type::F64: {
+            double d;
+            std::memcpy(&d, &raw, 8);
+            return d;
+        }
+        default: return static_cast<double>(raw);
+    }
+}
+
+std::string numberText(double v, Type t) {
+    if (!std::isfinite(v)) return "0";
+    char b[48];
+    if (!isFloat(t)) std::snprintf(b, sizeof(b), "%.0f", std::round(v));
+    else std::snprintf(b, sizeof(b), t == Type::F32 ? "%.7g" : "%.15g", v);
+    return std::strcmp(b, "-0") == 0 ? "0" : b;
+}
 
 const char* opName(Op op) {
     switch (op) {
         case Op::Equal: return "equal to";
+        case Op::NotEqual: return "not equal to";
+        case Op::Less: return "below";
+        case Op::Greater: return "above";
         case Op::Changed: return "changed";
         case Op::Unchanged: return "unchanged";
         case Op::Increased: return "increased";
         case Op::Decreased: return "decreased";
         case Op::IncreasedBy: return "increased by";
         case Op::DecreasedBy: return "decreased by";
+        case Op::BitFlip: return "flag flipped";
     }
     return "?";
 }
 
-bool keep(Op op, u32 old, u32 cur, u32 arg, int width) {
-    const u32 mask = maxValue(width);
+bool opTakesValue(Op op) {
+    return op == Op::Equal || op == Op::NotEqual || op == Op::Less || op == Op::Greater || op == Op::IncreasedBy ||
+           op == Op::DecreasedBy || op == Op::BitFlip;
+}
+
+bool keep(Op op, Type t, u64 old_raw, u64 cur_raw, double arg, double eps) {
+    if (op == Op::BitFlip) {
+        if (isFloat(t)) return false;
+        return arg <= 0 ? old_raw == 0 && cur_raw != 0 : (old_raw ^ cur_raw) == static_cast<u64>(arg);
+    }
+    const double c = asNumber(cur_raw, t), o = asNumber(old_raw, t);
+    if (!std::isfinite(c)) return false;
+    const double e = isFloat(t) ? std::max(0.0, eps) : 0;
+    const bool had = std::isfinite(o);
     switch (op) {
-        case Op::Equal: return cur == arg;
-        case Op::Changed: return cur != old;
-        case Op::Unchanged: return cur == old;
-        case Op::Increased: return cur > old;
-        case Op::Decreased: return cur < old;
-        case Op::IncreasedBy: return cur > old && cur - old == (arg & mask);
-        case Op::DecreasedBy: return cur < old && old - cur == (arg & mask);
+        case Op::Equal: return std::fabs(c - arg) <= e;
+        case Op::NotEqual: return std::fabs(c - arg) > e;
+        case Op::Less: return c < arg;
+        case Op::Greater: return c > arg;
+        case Op::Changed: return !had || std::fabs(c - o) > e;
+        case Op::Unchanged: return had && std::fabs(c - o) <= e;
+        case Op::Increased: return had && c > o + e;
+        case Op::Decreased: return had && c < o - e;
+        case Op::IncreasedBy: return had && c > o && std::fabs(c - o - arg) <= e;
+        case Op::DecreasedBy: return had && c < o && std::fabs(o - c - arg) <= e;
+        case Op::BitFlip: break;
     }
     return false;
 }
@@ -204,7 +306,8 @@ std::string writeState(const State& s) {
     line("tid", s.tid);
     line("build", s.build);
     line("pid", std::to_string(s.pid));
-    line("width", std::to_string(s.width));
+    line("type", typeName(s.type));
+    if (isFloat(s.type)) line("eps", numberText(s.eps, Type::F64));
     line("scope", std::to_string(s.scope));
     line("step", std::to_string(s.step));
     line("mode", s.snapshot ? "snapshot" : "list");
@@ -240,7 +343,9 @@ bool parseState(const std::string& text, State& s) {
         if (k == "tid") s.tid = v;
         else if (k == "build") s.build = v;
         else if (k == "pid") s.pid = std::strtoull(v.c_str(), nullptr, 10);
-        else if (k == "width") s.width = std::atoi(v.c_str());
+        else if (k == "type") parseType(v, s.type);
+        else if (k == "width") s.type = v == "1" ? Type::U8 : v == "2" ? Type::U16 : Type::U32;   // saved before typed searches
+        else if (k == "eps") s.eps = std::strtod(v.c_str(), nullptr);
         else if (k == "scope") s.scope = std::atoi(v.c_str());
         else if (k == "step") s.step = static_cast<u32>(std::strtoul(v.c_str(), nullptr, 10));
         else if (k == "mode") s.snapshot = v == "snapshot";
@@ -258,7 +363,6 @@ bool parseState(const std::string& text, State& s) {
             s.regions.push_back(r);
         }
     }
-    if (!validWidth(s.width)) s.width = 4;
     std::sort(s.regions.begin(), s.regions.end(), [](const Region& a, const Region& b) { return a.base < b.base; });
     return any && !s.tid.empty();
 }
@@ -272,9 +376,13 @@ std::vector<Region> inScope(const std::vector<Region>& all, int scope) {
     return o;
 }
 
-bool searchKnown(const std::vector<Region>& regions, const Reader& read, int width, u32 value, const std::string& out_path,
-                 u64& count, std::string& why, const Progress& progress) {
+bool searchKnown(const std::vector<Region>& regions, const Reader& read, Type t, double value, double eps,
+                 const std::string& out_path, u64& count, std::string& why, const Progress& progress) {
     count = 0;
+    const int width = typeSize(t);
+    const size_t vb = valueBytes(t);
+    u64 want = 0;
+    const bool ints = !isFloat(t), possible = ints ? encodeInt(t, value, want) : std::isfinite(value);
     Out out(out_path);
     if (!out.ok()) {
         why = "can't write " + out_path;
@@ -287,16 +395,17 @@ bool searchKnown(const std::vector<Region>& regions, const Reader& read, int wid
         for (u64 at = 0; at < r.size; at += kChunk) {
             const size_t n = static_cast<size_t>(std::min<u64>(kChunk, r.size - at));
             if (progress) progress(total ? static_cast<double>(done + at) / total : 0);
-            if (!read(r.base + at, buf.data(), n)) continue;
+            if (!possible || !read(r.base + at, buf.data(), n)) continue;
             for (size_t o = 0; o + width <= n; o += width) {
-                if (load(&buf[o], width) != value) continue;
+                const u64 raw = loadRaw(&buf[o], t);
+                if (ints ? raw != want : !keep(Op::Equal, t, raw, raw, value, eps)) continue;
                 if (++count > kMaxCandidates) {
-                    why = tooMany(width);
+                    why = tooMany(t);
                     out.close();
                     std::remove(out_path.c_str());
                     return false;
                 }
-                out.record(r.base + at + o, value);
+                out.record(r.base + at + o, raw, vb);
             }
         }
         done += r.size;
@@ -308,9 +417,10 @@ bool searchKnown(const std::vector<Region>& regions, const Reader& read, int wid
     return true;
 }
 
-bool snapshot(const std::vector<Region>& regions, const Reader& read, int width, const std::string& out_path, u64& count,
+bool snapshot(const std::vector<Region>& regions, const Reader& read, Type t, const std::string& out_path, u64& count,
               std::string& why, const Progress& progress) {
     count = 0;
+    const int width = typeSize(t);
     const u64 total = totalSize(regions);
     if (total > kMaxSnapshot) {
         why = "the memory to copy is " + std::to_string(total >> 20) + " MB, too much for one file: choose Scope main";
@@ -340,10 +450,12 @@ bool snapshot(const std::vector<Region>& regions, const Reader& read, int width,
     return true;
 }
 
-bool refine(const State& s, const std::string& in_path, const Reader& read, Op op, u32 arg, const std::string& out_path,
+bool refine(const State& s, const std::string& in_path, const Reader& read, Op op, double arg, const std::string& out_path,
             u64& count, std::string& why, const Progress& progress) {
     count = 0;
-    const int width = s.width;
+    const Type t = s.type;
+    const int width = typeSize(t);
+    const size_t vb = valueBytes(t), rec = recordSize(t);
     FILE* in = std::fopen(in_path.c_str(), "rb");
     if (!in) {
         why = "can't read " + in_path + ": start a new search";
@@ -371,14 +483,14 @@ bool refine(const State& s, const std::string& in_path, const Reader& read, Op o
                 }
                 if (!read(r.base + at, cur.data(), n)) continue;
                 for (size_t o = 0; o + width <= n; o += width) {
-                    const u32 c = load(&cur[o], width);
-                    if (!keep(op, load(&old[o], width), c, arg, width)) continue;
+                    const u64 c = loadRaw(&cur[o], t);
+                    if (!keep(op, t, loadRaw(&old[o], t), c, arg, s.eps)) continue;
                     if (++count > kMaxCandidates) {
-                        why = tooMany(width) + " (or increased / decreased first)";
+                        why = tooMany(t) + " (or increased / decreased first)";
                         ok = false;
                         break;
                     }
-                    out.record(r.base + at + o, c);
+                    out.record(r.base + at + o, c, vb);
                 }
             }
             if (!ok) break;
@@ -386,16 +498,15 @@ bool refine(const State& s, const std::string& in_path, const Reader& read, Op o
         }
     } else {
         constexpr size_t kWindow = 0x10000;
-        std::vector<u8> recs(kRecord * 0x4000), win(kWindow);
+        std::vector<u8> recs(rec * 0x4000), win(kWindow);
         u64 wbase = 0, wlen = 0, bad_lo = 1, bad_hi = 0, seen = 0;
-        for (size_t got; (got = std::fread(recs.data(), kRecord, 0x4000, in)) > 0;) {
+        for (size_t got; (got = std::fread(recs.data(), rec, 0x4000, in)) > 0;) {
             if (progress) progress(s.count ? static_cast<double>(seen) / s.count : 0);
             seen += got;
             for (size_t i = 0; i < got; ++i) {
-                u64 a;
-                u32 old;
-                std::memcpy(&a, &recs[i * kRecord], 8);
-                std::memcpy(&old, &recs[i * kRecord + 8], 4);
+                u64 a, old = 0;
+                std::memcpy(&a, &recs[i * rec], 8);
+                std::memcpy(&old, &recs[i * rec + 8], vb);
                 if (a >= bad_lo && a < bad_hi) continue;
                 if (a < wbase || a + width > wbase + wlen) {
                     // The region holding it: the window doesn't cross its end.
@@ -413,10 +524,10 @@ bool refine(const State& s, const std::string& in_path, const Reader& read, Op o
                         continue;
                     }
                 }
-                const u32 c = load(&win[static_cast<size_t>(a - wbase)], width);
-                if (!keep(op, old, c, arg, width)) continue;
+                const u64 c = loadRaw(&win[static_cast<size_t>(a - wbase)], t);
+                if (!keep(op, t, old, c, arg, s.eps)) continue;
                 ++count;
-                out.record(a, c);
+                out.record(a, c, vb);
             }
         }
     }
@@ -429,17 +540,18 @@ bool refine(const State& s, const std::string& in_path, const Reader& read, Op o
     return ok;
 }
 
-std::vector<Cand> readCands(const std::string& path, u64 first, size_t n) {
+std::vector<Cand> readCands(const std::string& path, Type t, u64 first, size_t n) {
     std::vector<Cand> o;
+    const size_t rec = recordSize(t), vb = valueBytes(t);
     FILE* fp = std::fopen(path.c_str(), "rb");
     if (!fp) return o;
-    if (std::fseek(fp, static_cast<long>(first * kRecord), SEEK_SET) == 0) {
-        std::vector<u8> recs(kRecord * n);
-        const size_t got = std::fread(recs.data(), kRecord, n, fp);
+    if (std::fseek(fp, static_cast<long>(first * rec), SEEK_SET) == 0) {
+        std::vector<u8> recs(rec * n);
+        const size_t got = std::fread(recs.data(), rec, n, fp);
         for (size_t i = 0; i < got; ++i) {
             Cand c;
-            std::memcpy(&c.addr, &recs[i * kRecord], 8);
-            std::memcpy(&c.value, &recs[i * kRecord + 8], 4);
+            std::memcpy(&c.addr, &recs[i * rec], 8);
+            std::memcpy(&c.value, &recs[i * rec + 8], vb);
             o.push_back(c);
         }
     }
@@ -447,10 +559,10 @@ std::vector<Cand> readCands(const std::string& path, u64 first, size_t n) {
     return o;
 }
 
-bool readValue(const Reader& read, u64 addr, int width, u32& out) {
-    u8 b[4] = {};
-    if (!read(addr, b, static_cast<size_t>(width))) return false;
-    out = load(b, width);
+bool readValue(const Reader& read, u64 addr, Type t, u64& raw) {
+    u8 b[8] = {};
+    if (!read(addr, b, static_cast<size_t>(typeSize(t)))) return false;
+    raw = loadRaw(b, t);
     return true;
 }
 
@@ -660,13 +772,21 @@ u32 targetFromText(const std::string& text) {
 
 namespace {
 
+std::string maskText(double m) {
+    char b[24];
+    std::snprintf(b, sizeof(b), "0x%llX", static_cast<unsigned long long>(m));
+    return b;
+}
+
 json::Value ruleJson(const RuleSpec& r) {
     json::Value rule = json::Value::object();
     rule.set("type", json::Value::str("memory"));
-    rule.set("value_type", json::Value::str(widthName(r.width)));
+    rule.set("value_type", json::Value::str(typeName(r.type)));
     rule.set("cmp", json::Value::str(r.cmp));
-    rule.set("target", json::Value::num(std::to_string(r.target)));
-    if (r.max) rule.set("max", json::Value::num(std::to_string(r.max)));
+    if (r.cmp == "&") rule.set("target", json::Value::str(maskText(r.target)));   // "0x4", as the unlock hook writes
+    else rule.set("target", json::Value::num(numberText(r.target, r.type)));
+    if (!r.change.empty()) rule.set("change", json::Value::str(r.change));
+    if (r.max > 0) rule.set("max", json::Value::num(numberText(r.max, r.type)));
     json::Value builds = json::Value::object();
     builds.set(r.build, json::Value::str(r.address));
     rule.set("builds", builds);
@@ -674,7 +794,7 @@ json::Value ruleJson(const RuleSpec& r) {
 }
 
 bool sameRule(const json::Value& a, const json::Value& b) {
-    for (const char* k : {"type", "value_type", "cmp"}) {
+    for (const char* k : {"type", "value_type", "cmp", "change"}) {
         if (a.text(k) != b.text(k)) return false;
     }
     const json::Value* ta = a.get("target");
@@ -684,12 +804,56 @@ bool sameRule(const json::Value& a, const json::Value& b) {
 
 } // namespace
 
-bool addRule(const std::string& existing, const std::string& tid, const std::string& game, const Achievement& a,
-             const RuleSpec& r, std::string& out, std::string& what, std::string& why) {
+bool checkRule(const RuleSpec& r, std::string& why) {
     if (r.build.empty() || r.address.empty()) {
         why = "no build id or address for the rule";
         return false;
     }
+    if (std::find(std::begin(kCmps), std::end(kCmps), r.cmp) == std::end(kCmps)) {
+        why = "the comparison must be >=, >, <=, <, ==, != or &";
+        return false;
+    }
+    if (std::find(std::begin(kChanges), std::end(kChanges), r.change) == std::end(kChanges)) {
+        why = "the change must be none, becomes or increase";
+        return false;
+    }
+    if (!std::isfinite(r.target) || !std::isfinite(r.max) || r.max < 0) {
+        why = "the target or the max isn't a number";
+        return false;
+    }
+    if (isFloat(r.type) && (r.cmp == "==" || r.cmp == "!=" || r.cmp == "&")) {
+        why = std::string("a ") + typeName(r.type) + " value takes >=, >, <= or <: TrophyNX compares floats exactly";
+        return false;
+    }
+    if (r.cmp == "&" && (r.target < 1 || r.target != std::floor(r.target) || r.target > typeMax(r.type))) {
+        why = "a bit test (&) needs a mask of 1 or more that fits the type";
+        return false;
+    }
+    if (r.cmp == "&" && r.change == "increase") {
+        why = "a bit test can't count an increase";
+        return false;
+    }
+    return true;
+}
+
+double suggestedMax(Type t, const std::string& cmp, double target, bool may_move) {
+    if (!may_move || cmp == "&" || typeSize(t) < 4) return 0;
+    const double m = std::max(9999999.0, std::fabs(target) * 10);
+    return std::min(m, typeMax(t));
+}
+
+std::string describe(const RuleSpec& r) {
+    std::string o = std::string(typeName(r.type)) + " at " + r.address + " " + r.cmp + " " +
+                    (r.cmp == "&" ? maskText(r.target) : numberText(r.target, r.type));
+    if (r.change == "becomes") o += ", becomes";
+    else if (r.change == "increase") o += ", rise this session";
+    if (r.max > 0) o += ", max " + numberText(r.max, r.type);
+    return o;
+}
+
+bool addRule(const std::string& existing, const std::string& tid, const std::string& game, const Achievement& a,
+             const RuleSpec& r, std::string& out, std::string& what, std::string& why) {
+    if (!checkRule(r, why)) return false;
     json::Value root;
     if (existing.find_first_not_of(" \t\r\n") == std::string::npos) {
         root = json::Value::object();
@@ -744,7 +908,7 @@ bool addRule(const std::string& existing, const std::string& tid, const std::str
             if (!builds || !builds->isObject()) builds = &old->set("builds", json::Value::object());
             const bool had = builds->get(r.build) != nullptr;
             builds->set(r.build, json::Value::str(r.address));
-            if (r.max) old->set("max", json::Value::num(std::to_string(r.max)));
+            if (r.max > 0) old->set("max", json::Value::num(numberText(r.max, r.type)));
             what = std::string(had ? "Replaced" : "Added") + " build " + r.build + "'s address in \"" + label + "\"'s rule.";
         } else {
             std::string kept;

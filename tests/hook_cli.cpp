@@ -3,6 +3,8 @@
 //        hook_cli <main_copy.nso> events=<events file>[+<global-metadata.dat>] <out_dir> <TITLEID> [name] [list.txt]
 //        hook_cli <main_copy.nso> record <out_dir> <TITLEID> [name]                                     (GameMaker)
 //        hook_cli <main_copy.nso> gamemaker <out_dir> <TITLEID> [name] [reference list.txt]   (achievement script, else record)
+//        hook_cli --retarget <old hook.txt> <new main_copy.nso>   (where an old build's hooks are now; exit 1 when any
+//                                                                   is ambiguous or missing: never guessed)
 #include "analyzer.h"
 #include "hook.h"
 #include "reflist.h"
@@ -11,7 +13,30 @@
 #include <string>
 #include <vector>
 
+static int retargetMain(const char* old_txt, const char* new_main) {
+    std::string text, why;
+    if (FILE* f = std::fopen(old_txt, "rb")) {
+        char buf[65536];
+        for (size_t n; (n = std::fread(buf, 1, sizeof(buf), f)) > 0;) text.append(buf, n);
+        std::fclose(f);
+    }
+    hook::Info info;
+    std::vector<hook::Retarget> rt;
+    if (!hook::parseInfo(text, info, why) || !hook::retarget(new_main, info, rt, why)) {
+        std::fprintf(stderr, "retarget: %s\n", why.c_str());
+        return 2;
+    }
+    int bad = 0;
+    for (const auto& t : rt) {
+        std::printf("%s\n", hook::retargetLine(t).c_str());
+        bad += t.status != "same" && t.status != "moved";
+    }
+    std::printf("%zu hook(s): %zu resolve uniquely, %d ambiguous or missing\n", rt.size(), rt.size() - static_cast<size_t>(bad), bad);
+    return bad ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc == 4 && std::string(argv[1]) == "--retarget") return retargetMain(argv[2], argv[3]);
     if (argc < 5) {
         std::fprintf(stderr, "usage: hook_cli <main.nso> <global-metadata.dat> <out_dir> <TITLEID> [name]\n");
         return 2;

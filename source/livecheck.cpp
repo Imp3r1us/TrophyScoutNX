@@ -2,6 +2,7 @@
 
 #include "game_selector.h"
 #include "hook.h"
+#include "il2cpp.h"
 #include "tnxport.h"
 #include "dmnt.h"
 
@@ -31,12 +32,12 @@ std::string fmt(const char* f, unsigned long long a, unsigned long long b = 0) {
 u32 le32(const u8* p) { return p[0] | (p[1] << 8) | (p[2] << 16) | (static_cast<u32>(p[3]) << 24); }
 
 // A Unity game's global-metadata.dat, as il2cpp loaded it: the copy in the RomFS can be the base game's (the
-// update's RomFS can't always be read), which doesn't match the update's main. Its header: magic, version, then
-// (offset, size) pairs up to the first offset; the file ends at the furthest pair.
+// update's RomFS can't always be read), which doesn't match the update's main. il2cpp::metadataExtent checks
+// the header (8-byte entries, 12-byte from v38) and gives the file's size.
 bool dumpMetadata(u32 version, const std::string& out_path, std::string& note, bool& none) {
     none = false;
     constexpr size_t kChunk = 0x100000;
-    std::vector<u8> buf(kChunk + 0x200);
+    std::vector<u8> buf(kChunk + il2cpp::kMetadataHeaderMax);
     u64 best_at = 0, best_size = 0;
     size_t regions = 0;
     for (u64 addr = 0;;) {
@@ -47,22 +48,12 @@ bool dumpMetadata(u32 version, const std::string& out_path, std::string& note, b
         if ((mi.perm & 1) && !(mi.perm & 4) && mi.type != 0 && mi.size >= 0x100000) {
             ++regions;
             for (u64 at = mi.addr; at < next; at += kChunk) {
-                const size_t n = static_cast<size_t>(std::min<u64>(kChunk + 0x200, next - at));
+                const size_t n = static_cast<size_t>(std::min<u64>(kChunk + il2cpp::kMetadataHeaderMax, next - at));
                 if (R_FAILED(readMemory(at, buf.data(), n))) break;
-                for (size_t o = 0; o + 0x200 <= n && o < kChunk; o += 8) {
+                for (size_t o = 0; o + il2cpp::kMetadataHeaderMax <= n && o < kChunk; o += 8) {
                     if (le32(&buf[o]) != 0xFAB11BAFu) continue;
-                    const u32 v = le32(&buf[o + 4]);
-                    if (version ? v != version : (v < 16 || v > 40)) continue;
-                    const u32 header = le32(&buf[o + 8]);
-                    if (header < 0x80 || header > 0x200 || header % 8) continue;
-                    u64 end = header;
-                    bool ok = true;
-                    for (u32 h = 8; h + 8 <= header && ok; h += 8) {
-                        const u32 off = le32(&buf[o + h]), size = le32(&buf[o + h + 4]);
-                        ok = (off == 0 && size == 0) || (off >= header && off + static_cast<u64>(size) <= 0x10000000);
-                        end = std::max<u64>(end, static_cast<u64>(off) + size);
-                    }
-                    if (ok && end >= 0x10000 && end > best_size) {
+                    const u64 end = il2cpp::metadataExtent(&buf[o], n - o, version);
+                    if (end >= 0x10000 && end > best_size) {
                         best_at = at + o;
                         best_size = end;
                     }
@@ -359,8 +350,8 @@ ui::ResultTab run(std::string& title) {
     const tnxport::State port = tnxport::probe(&port_rc);
     L.push_back(tnxport::line(port, port_rc, info.report != 0));   // -1: an older hook.txt, may have it
     if (info.report_status) {   // what the game got from the kernel when the hook reported (0.16.5+)
-        u32 st[3] = {};
-        readMemory(meta.main_nso.base + info.report_status, st, sizeof(st));
+        u32 st[4] = {};
+        readMemory(meta.main_nso.base + info.report_status, st, info.report_latch ? 16 : 12);
         if (st[0] == 0) {
             L.push_back("Direct report: not tried yet (it runs when a new achievement is recorded).");
         } else {
@@ -373,6 +364,21 @@ ui::ResultTab run(std::string& title) {
                 L.push_back("  0x10801: the game has no connection left to open (its system limit). TrophyNX still unlocks "
                             "these from the game's memory, a few seconds later.");
             else if (st[1]) L.push_back("  The game couldn't connect to TrophyNX's port: send this line with the logs.");
+            if (st[3] == 0x10801)
+                L.push_back("  Latched: no more connections tried until the game restarts (the bits are still set).");
+        }
+    }
+    if (info.resync_state) {   // the game's own resync, called by the hook (0.16.7+): runs, running, calls started
+        u32 rs[3] = {};
+        readMemory(meta.main_nso.base + info.resync_state, rs, sizeof(rs));
+        const u32 returned = rs[2] - (rs[1] ? 1 : 0);
+        char b[160];
+        std::snprintf(b, sizeof(b), "Resync (%s): %u call(s) started, %u returned.", info.resync.substr(0, 60).c_str(), rs[2], returned);
+        L.push_back(b);
+        if (rs[1]) {
+            L.push_back("  WARNING: a resync call hasn't returned. If this stays after checking again, it threw or hung: "
+                        "the hook won't call it again this run. If the game crashed or froze after loading, the resync is "
+                        "the first suspect: uninstall the hook and report it.");
         }
     }
     dmnt::close();

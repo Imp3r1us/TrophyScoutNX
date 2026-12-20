@@ -23,6 +23,7 @@ namespace scout {
 struct BatchOptions {
     std::string input, out;
     std::string lists_dir, events_dir, saves_dir, validation_dir;
+    std::string retarget_dir;             // --retarget: hook.txt of an earlier build (<dir>/<TID>/hook.txt or <TID>.txt)
     size_t max_games = 0;                 // 0: all
     std::vector<std::string> filters;     // substrings of id / title / folder (case ignored)
     bool force = false, resume = false, verbose = false, dry_run = false;

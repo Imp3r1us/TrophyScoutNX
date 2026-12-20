@@ -27,6 +27,7 @@ scout_batch <input dir> <out dir> [options]
   --events DIR           GameMaker events files (<TID>.txt)
   --saves DIR            save snapshots (<id>/<snapshot>/)
   --validation DIR       validation records (<id>.txt)
+  --retarget DIR         hook.txt of an earlier build (<TID>/hook.txt or <TID>.txt): where its hooks are in this main
   --game TEXT            only games whose id, title or folder contains TEXT (case ignored; repeatable)
   --max N                at most N games (after --game)
   --force                re-analyze even when inputs and tool are unchanged
@@ -179,13 +180,19 @@ A candidate holds a **set** of statuses; there is no single success flag.
 `validate()` refuses a report with an unknown status, a `tested_on_pc` / `validated_on_switch` without a matching
 passing record, or one without `generated`.
 
-### Hook checks and function candidates (hook stage v2)
+### Hook checks and function candidates (hook stage v3)
 
 - Before a hook package is written, `hook::verify` checks the patch against the exact main: IPS format, records inside main's
   code segment, the moved instruction still at each hooked entry (same build), entry branch to its own cave, a way back from the
   cave, patched branches landing in code, counter and bits in the free bytes after `.bss`. A patch that fails is refused: the
   hook entry has `ok: false` and the check `patch structure` says why. A generated or verified patch is still not a working
-  achievement: only a validation record says that.
+  achievement: only a validation record says that. A hook that calls the game's resync gets a `resync` check (ok, a
+  warning): if the game crashes or freezes soon after loading, that call is the first suspect.
+- `hook.txt` (v3): a `sig` line per hook: the 16 instructions at its entry with PC-relative offsets (adr/adrp, b/bl, b.cond,
+  cbz/tbz, literal loads, and `:lo12:` immediates on an adrp's register) masked out, a byte mask, the engine and the method.
+- `hooks[].retarget` (with `--retarget DIR`): each signature of the earlier build's `hook.txt` searched over this main's
+  `.text`: `same` / `moved` (one match, `found[0]`), `ambiguous` (several, listed, not guessed) or `missing`; the last two
+  are also warnings. `hook_cli --retarget <old hook.txt> <new main.nso>` prints the same and exits 1 on either.
 - `hooks[].function_candidates`: every function the finder looked at, ranked: `role`, `state` (how main reaches it), `code`
   (direct / tail calls, pointers, callers testing the result, empty body), `evidence` (weighted lines; the score is their sum),
   `confidence` (high / medium / low / none, static evidence only; a name alone is at most low), `risks`, `next_action`.

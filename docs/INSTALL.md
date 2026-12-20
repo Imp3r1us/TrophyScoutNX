@@ -174,16 +174,19 @@ bought, missions cleared, tournaments or online matches won. The memory search f
 or Breeze, and writes a TrophyNX **memory rule** for it. Everything happens on the console.
 
 1. Start the game, press **HOME**, open TrophyScout from the **album**, press **L** on the game list.
-2. **Type**: `u32` for most counters (`u16` / `u8` for small ones). **Where**: *main + heap*; *main only* is quick
-   and gives addresses that never move, when the game keeps the value there.
+2. **Type**: `u32` for most counters (`u16` / `u8` for small ones and flags, `s32` for one that can go below 0,
+   `f32` / `f64` for decimals such as timers or health; floats get a **tolerance**, 0.01 to start). **Where**:
+   *main + heap*; *main only* is quick and gives addresses that never move, when the game keeps the value there.
 3. **New search: a value I can see** (the gallery count on screen; the number picker: **Left / Right** pick a
-   digit, **Up / Down** change it, **A** OK, **Y** the system keyboard when it opens). For a value you can't
+   digit, **Up / Down** change it, **R** the sign for `s32` and floats, **A** OK, **Y** the system keyboard when
+   it opens; floats have 3 decimals). For a value you can't
    see, **New search: unknown value** copies the memory to the SD card (main + heap can be a few GB: a few
    minutes, and room on the card).
 4. Go back to the game (TrophyScout closes; the search stays on the SD card), change the value (buy one
    item), open TrophyScout from the album again, **L**, then **Refine**: *equal to...* the new value, or
-   *increased*, *increased by...*, *decreased*, *changed*, *unchanged* (do nothing in the game first: it
-   throws out what changes on its own). Repeat until a few candidates are left.
+   *not equal to*, *below*, *above*, *increased*, *increased by...*, *decreased*, *changed*, *unchanged* (do
+   nothing in the game first: it throws out what changes on its own), or *a flag flipped* (0 = it was 0 and
+   isn't any more; a number = exactly those bits changed). Repeat until a few candidates are left.
 5. **Candidates** lists them with their value then and now.
    - `main+...`: **A** makes the rule.
    - `heap+...`: such an address can move when the game restarts. **X** looks for **pointer paths** from main
@@ -191,9 +194,12 @@ or Breeze, and writes a TrophyNX **memory rule** for it. Everything happens on t
      search again, **Pointer paths found**, **Y** and type the value: only the paths that still read it stay.
      Then **A** on one of them. (**Pointer search depth** and **max offset** in the menu: 2 pointers and
      0x1000 to start; more finds more paths but takes longer.)
-6. Pick the achievement (from TrophyNX's list for the game and the Steam list fetched with **R**), check the
-   target (taken from its description: "Purchase 100 gallery items" gives 100), **A**. The rule
-   (`value >= target`) is added to `sdmc:/switch/TrophyNX/games/<TITLEID>.json` for this game version
+6. Pick the achievement (from TrophyNX's list for the game and the Steam list fetched with **R**). On the rule
+   page, **Left / Right** choose the comparison (`>=` at least, `==` exactly, `&` a flag's bits...), when it
+   counts (always; *once it becomes true*, so something already true when the game opens doesn't unlock;
+   *its rise this session*) and whether values above a ceiling are ignored; **A** on the target types it
+   (taken from the description to start: "Purchase 100 gallery items" gives 100). **Write the rule** adds it
+   to `sdmc:/switch/TrophyNX/games/<TITLEID>.json` for this game version
    (build); the list's other achievements and rules stay, the list as it was is copied to `.json.bak`, and
    an achievement that had another rule keeps it as `_rule_before_memsearch`.
 
@@ -230,7 +236,7 @@ sdmc:/switch/TrophyNX/games/<id>.json     TrophyNX's lists
 | An analysis fails on a big game from the album | open the Homebrew Menu by holding R while starting a game (more memory) |
 | The hook does nothing | restart the game completely; check with **-**; after a game update, make the hook again |
 | Memory search: "no game is running" | open TrophyScout from the album with the game suspended, not as a full app |
-| Memory search: no candidate left | the value is stored another way (another type, a float, or shown +1): start again with the other type |
+| Memory search: no candidate left | the value is stored another way (another type: `s32`, `f32`, `f64`; or shown +1): start again with the other type, or a bigger float tolerance |
 | `-` says no `hook.txt` | analyze the game (0.9.2 or later) so the hook files are written |
 | Anything else | read `sdmc:/switch/TrophyScout/log.txt` and include the relevant lines (no keys!) in an issue |
 

@@ -17,6 +17,8 @@ static void usage() {
                  "  --events DIR           GameMaker events files (<TID>.txt)\n"
                  "  --saves DIR            save snapshots (<id>/<snapshot>/)\n"
                  "  --validation DIR       validation records (<id>.txt)\n"
+                 "  --retarget DIR         hook.txt of an earlier build (<TID>/hook.txt or <TID>.txt): where its hooks\n"
+                 "                         are in this main (unique, ambiguous or missing; never guessed)\n"
                  "  --game TEXT            only games whose id, title or folder contains TEXT (repeatable)\n"
                  "  --max N                at most N games\n"
                  "  --force                re-analyze even when inputs and tool are unchanged\n"
@@ -56,6 +58,8 @@ int main(int argc, char** argv) {
             o.saves_dir = value("--saves");
         } else if (a == "--validation") {
             o.validation_dir = value("--validation");
+        } else if (a == "--retarget") {
+            o.retarget_dir = value("--retarget");
         } else if (a == "--game") {
             o.filters.push_back(value("--game"));
         } else if (a == "--max") {

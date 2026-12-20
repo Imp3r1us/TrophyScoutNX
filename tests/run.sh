@@ -28,12 +28,15 @@ python3 tests/fetch_steam_test.py
 python3 tools/make_maps.py --check
 python3 tests/fetch_list_test.py
 
-# Direct report (0.15.20): the generated code run in an emulator, with and without TrophyNX's port. Needs the
-# Python "unicorn" package (pip install unicorn); skipped without it.
+# Hook code (0.15.20+) run in an emulator: the direct report with and without TrophyNX's port, the 0x10801 latch,
+# the string caves and the resync trigger. Needs the Python "unicorn" package (pip install unicorn); skipped without
+# it. A failure fails the run (its FAIL lines shown).
 g++ -std=gnu++17 -O1 -Isource tests/report_emit.cpp source/hook.cpp source/il2cpp.cpp source/analyzer.cpp source/nso.cpp \
     source/scanner.cpp source/engines.cpp source/romfs.cpp source/json.cpp source/reflist.cpp -o "$out/report_emit"
 "$out/report_emit" "$out"
-if python3 -c "import unicorn" 2>/dev/null; then python3 tests/report_emu.py "$out" | tail -1
+if python3 -c "import unicorn" 2>/dev/null; then
+    if python3 tests/report_emu.py "$out" > "$out/report_emu.txt"; then echo "report_emu: $(grep -c '^ok' "$out/report_emu.txt") checks, $(tail -1 "$out/report_emu.txt")"
+    else grep -v '^ok' "$out/report_emu.txt"; exit 1; fi
 else echo "report_emu: skipped (pip install unicorn to run it)"; fi
 
 # Native (any engine) hook finder, end to end on a tiny libnx program.

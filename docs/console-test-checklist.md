@@ -1,11 +1,11 @@
-# Console test checklist (TrophyScout 0.16.6)
+# Console test checklist (TrophyScout 0.16.7)
 
 Everything below was built and checked on the PC (corpus table, emulator) but never run in a game. One pass on the
 Switch turns each line into a yes or a no. Tick the box, and note the result beside it.
 
 ## Before starting
 
-- [ ] TrophyScout **0.16.6** NRO on the SD (`sdmc:/switch/TrophyScout.nro`).
+- [ ] TrophyScout **0.16.7** NRO on the SD (`sdmc:/switch/TrophyScout.nro`).
 - [ ] TrophyNX **0.38.1 or later** with its live module (0.33.1 or later). Older versions don't read `_hook_rule` and
       let a hook-only list hide the game's own list.
 - [ ] Atmosphère's cheat service on (the `-` check reads memory through it).
@@ -70,13 +70,17 @@ On a game that already hooks, so a result is easy to check. Graveyard Keeper 2 `
       earn one achievement. `UNLOCKED` with the right name. Sifu only: load a save that already has achievements
       and check whether they come back at load (`m_OnSaveLoadedAchievements`, untested).
 
-## 7. Direct report (0.15.20–0.16.6)
+## 7. Direct report (0.15.20–0.16.7)
 
 SUPERHOT gets 0x10801 (no session left) and still unlocks through memory. Check one game that has room.
 
 - [ ] **Graveyard Keeper 2**: earn an achievement. `live_log.txt` has `[hook, reported by the game]`, and the `-`
       check's report status shows a connect without error.
 - [ ] If it shows 0x10801 too, the next step is to connect at game start instead of at the first unlock.
+- [ ] **SUPERHOT** (hook made again with 0.16.7): earn two achievements. The `-` check shows 1 attempt, `Latched`,
+      and both achievements recorded (no connect per unlock after the first 0x10801).
+- [ ] **Cocoon** (resync): load a save, then press `-`. The `Resync` line shows calls started = returned, with no
+      warning.
 
 ## Results
 

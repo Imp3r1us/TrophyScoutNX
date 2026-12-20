@@ -143,6 +143,23 @@ std::vector<u8> buildV39() {
     return out.b;
 }
 
+// A metadata header alone: n entries of `stride` bytes (8, or 12 from v38 with a count), each table 0x100 bytes
+// right after the header. Returns the header; `end` gets where the last table ends.
+std::vector<u8> headerOnly(u32 version, u32 n, u32 stride, u64& end) {
+    Buf out;
+    out.u32_(0xFAB11BAFu);
+    out.u32_(version);
+    u32 at = 8 + n * stride;
+    for (u32 i = 0; i < n; ++i) {
+        out.u32_(at);
+        out.u32_(0x100);
+        if (stride == 12) out.u32_(5);   // a count: misread as the next offset with 8-byte entries
+        at += 0x100;
+    }
+    end = at;
+    return out.b;
+}
+
 } // namespace
 
 int runIl2cppTests() {
@@ -171,6 +188,32 @@ int runIl2cppTests() {
     std::vector<u8> v108 = buildV39();
     v108[4] = 108;
     ICHECK(!md.load(v108, why) && why.find("108") != std::string::npos);
+    // Dumping metadata from memory (livecheck): the header check and the file size, every supported version.
+    {
+        u64 end = 0;
+        for (u32 v : {24u, 31u, 35u}) {
+            const std::vector<u8> h = headerOnly(v, 30, 8, end);
+            ICHECK(il2cpp::metadataExtent(h.data(), h.size(), 0) == end);
+            ICHECK(il2cpp::metadataExtent(h.data(), h.size(), v) == end);
+        }
+        for (u32 v : {38u, 39u, 107u}) {
+            const std::vector<u8> h = headerOnly(v, 31, 12, end);   // 380 bytes: not a multiple of 8
+            ICHECK(il2cpp::metadataExtent(h.data(), h.size(), 0) == end);
+            ICHECK(il2cpp::metadataExtent(h.data(), h.size(), v) == end);
+            ICHECK(il2cpp::metadataExtent(h.data(), h.size(), v == 39 ? 38 : 39) == 0);   // another version asked
+            const std::vector<u8> h8 = headerOnly(v, 31, 8, end);   // 8-byte entries under a v38+ version
+            ICHECK(il2cpp::metadataExtent(h8.data(), h8.size(), 0) == 0);
+        }
+        std::vector<u8> h = headerOnly(108, 31, 12, end);
+        ICHECK(il2cpp::metadataExtent(h.data(), h.size(), 0) == 0);
+        h = headerOnly(39, 31, 12, end);
+        h[8 + 12 * 3] = 0x10;   // a table inside the header
+        h[8 + 12 * 3 + 1] = 0;
+        ICHECK(il2cpp::metadataExtent(h.data(), h.size(), 0) == 0);
+        ICHECK(il2cpp::metadataExtent(h.data(), 100, 0) == 0);   // header not all readable
+        const std::vector<u8> f = buildV39();
+        ICHECK(il2cpp::metadataExtent(f.data(), f.size(), 0) == f.size());
+    }
     std::printf(g_fail ? "il2cpp: %d FAILURE(S)\n" : "il2cpp: all checks passed\n", g_fail);
     return g_fail;
 }

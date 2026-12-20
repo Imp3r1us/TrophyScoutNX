@@ -123,4 +123,13 @@ private:
     u32 lit_rec_ = 8;
 };
 
+// The largest header metadataExtent accepts (Unity 6 headers are about 0x1A0 bytes): read this many bytes.
+constexpr size_t kMetadataHeaderMax = 0x400;
+
+// The size of the global-metadata.dat starting at p (avail bytes readable there), as found in a game's memory:
+// magic 0xFAB11BAF, version, then one entry per table up to the first table's offset (the header size), each
+// {offset, size}, from v38 {offset, size, count}; the file ends at the furthest table. 0 when p isn't such a
+// header. want_version 0 takes 16-107 (v108 is refused like Metadata::load does); else only that version.
+u64 metadataExtent(const u8* p, size_t avail, u32 want_version);
+
 } // namespace il2cpp
