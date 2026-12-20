@@ -809,8 +809,12 @@ std::vector<u32> reportCode(u64 at, const std::string& build_id_hex, u64 status)
     };
     const u32 slo = static_cast<u32>(status & 0xFFF) / 4;
     auto statusStore = [&](u32 word) { c.push_back(0xB9000000u | ((slo + word) << 10) | (11u << 5) | 0); };   // str w0, [x11, #..]
+    size_t latched = 0;   // cbnz w12, out: a run that already got LimitReached
     if (status) {
         statusPage();
+        c.push_back(0xB9400000u | ((slo + 3) << 10) | (11u << 5) | 12);   // ldr  w12, [x11, #status + 12]: latched
+        latched = c.size();
+        c.push_back(0x3500000Cu);                                   // cbnz w12, out (no more connects this run)
         c.push_back(0xB9400000u | (slo << 10) | (11u << 5) | 12);   // ldr  w12, [x11, #status]
         c.push_back(0x1100058Cu);                                   // add  w12, w12, #1
         c.push_back(0xB9000000u | (slo << 10) | (11u << 5) | 12);   // str  w12, [x11, #status]
@@ -822,7 +826,16 @@ std::vector<u32> reportCode(u64 at, const std::string& build_id_hex, u64 status)
     lits.emplace_back(c.size(), 0);
     c.push_back(0x10000001u);                                              // adr  x1, "tnx:hook"
     c.push_back(0xD40003E1u);                                              // svc  0x1F ConnectToNamedPort
-    if (status) statusPage(), statusStore(1);                              // its result
+    if (status) {
+        statusPage(), statusStore(1);                                      // its result
+        // 0x10801 (LimitReached: the game has no session left): latched in the 4th word, so the rest of this run
+        // sets its bits without a connect each (a resync's burst would otherwise try, and fail, once per bit).
+        c.push_back(0x52810020u | 12);                                     // movz w12, #0x801
+        c.push_back(0x72A0002Cu);                                          // movk w12, #1, lsl #16
+        c.push_back(0x6B0C001Fu);                                          // cmp  w0, w12
+        c.push_back(0x54000041u);                                          // b.ne +2
+        statusStore(3);                                                    // str  w0, [x11, #status + 12]
+    }
     const size_t cbnz = c.size();
     c.push_back(0x35000000u);                                              // cbnz w0, out (no port)
     c.push_back(0xF90017E1u);                                              // str  x1, [sp, #40]: the session
@@ -846,6 +859,7 @@ std::vector<u32> reportCode(u64 at, const std::string& build_id_hex, u64 status)
     c.push_back(0xF94017E0u);                                              // ldr  x0, [sp, #40]
     c.push_back(0xD40002C1u);                                              // svc  0x16 CloseHandle
     c[cbnz] |= (static_cast<u32>(c.size() - cbnz) & 0x7FFFF) << 5;
+    if (latched) c[latched] |= (static_cast<u32>(c.size() - latched) & 0x7FFFF) << 5;
     c.push_back(0xF9400BE8u);                                              // out: ldr x8, [sp, #16]
     c.push_back(0xA8C307E0u);                                              // ldp  x0, x1, [sp], #48
     c.push_back(0xD65F03C0u);                                              // ret
@@ -1478,7 +1492,9 @@ std::set<u64> callsFrom(const Image& img, u64 code, size_t limit) {
 }
 
 // The trigger's cave: count its runs in the u32 at `state`; on the 16th, 256th, 4096th... (not while the resync
-// is running: the u32 at state + 4), save x0-x8, call the resync with the arguments `moves` sets, restore.
+// is running: the u32 at state + 4), save x0-x8, count the call (u32 at state + 8), call the resync with the
+// arguments `moves` sets, restore. A resync that never returns (it threw, or crashed the game) leaves state + 4 at
+// 1: the cave never calls it again, and the check shows calls started vs. returned.
 std::vector<u32> resyncCaveCode(u64 cave, u64 state, u64 resync, const std::vector<u32>& moves, u32 displaced, u64 back) {
     std::vector<u32> c;
     std::vector<size_t> to_done;
@@ -1510,8 +1526,11 @@ std::vector<u32> resyncCaveCode(u64 cave, u64 state, u64 resync, const std::vect
         c.push_back(0xA9000000u | (((16 + 16 * k) / 8) << 15) | ((2 * k + 1) << 10) | (31 << 5) | (2 * k));   // stp x2k, x2k+1
     }
     c.push_back(0xF9000000u | (10 << 10) | (31 << 5) | 8);  // str  x8, [sp, #80]
+    c.push_back(0xB9400000u | (2 << 10) | (9 << 5) | 10);    // ldr  w10, [x9, #8]
+    c.push_back(0x11000400u | (10 << 5) | 10);               // add  w10, w10, #1
+    c.push_back(0xB9000000u | (2 << 10) | (9 << 5) | 10);    // str  w10, [x9, #8]: calls started
     c.push_back(0x5280002Au);                                // mov  w10, #1
-    c.push_back(0xB9000000u | (1 << 10) | (9 << 5) | 10);    // str  w10, [x9, #4]: running
+    c.push_back(0xB9000000u | (1 << 10) | (9 << 5) | 10);    // str  w10, [x9, #4]: running (stays 1 if it never returns)
     for (u32 m : moves) c.push_back(m);
     c.push_back(branchTo(at(), resync, 0x94000000u));        // bl   resync
     state_addr();
@@ -1714,6 +1733,10 @@ std::vector<std::string> literalArgs(const Image& img, const Relocs& rel, const 
 
 }   // namespace
 
+std::vector<u32> resyncCave(u64 cave, u64 state, u64 resync, const std::vector<u32>& moves, u32 displaced, u64 back) {
+    return resyncCaveCode(cave, state, resync, moves, displaced, back);
+}
+
 // Room for hook code in a Unity debug method nothing calls (defined with the recording code): the largest region.
 static bool spareRoom(const Image& img, const std::vector<u8>& metadata, u64 need, u64& lo, u64& hi, u64& dead,
                       std::vector<std::string>& log);
@@ -1839,7 +1862,9 @@ static void addResync(const Image& img, const il2cpp::Metadata& md, Result& r, u
         const u32 i = img.rd32(a);
         if ((i & 0xFC000000u) == 0x94000000u) ++callers[static_cast<u64>(static_cast<s64>(a) + signExtend(i & 0x3FFFFFFu, 26) * 4)];
     }
-    const u64 state = (r.bits + (nbits + 7) / 8 + 7) & ~7ull;
+    // After the bits, and after the direct report's status words when there are some (before 0.16.7 both could
+    // start at the same 16-byte boundary: a failed connect's result then read as "resync running", for good).
+    const u64 state = r.report_status ? r.report_status + 16 : (r.bits + (nbits + 7) / 8 + 7) & ~7ull;
     for (size_t idx : named) {
         const il2cpp::MethodDef m = md.method(idx);
         const il2cpp::TypeDef owner = md.type(static_cast<size_t>(m.declaring_type));
@@ -1915,7 +1940,7 @@ static void addResync(const Image& img, const il2cpp::Metadata& md, Result& r, u
             r.log.push_back("resync: left out " + what + ": no method of " + tt.full() + " runs often enough to call it from");
             continue;
         }
-        if (state + 8 > ram_end) {
+        if (state + 16 > ram_end) {
             r.log.push_back("resync: left out " + what + ": no room after the bits for its run counter");
             return;
         }
@@ -1943,6 +1968,7 @@ static void addResync(const Image& img, const il2cpp::Metadata& md, Result& r, u
         ipsRecord(r.ips, trigger, branch);
         next = (cave + cc.size() * 4 + 15) & ~15ull;
         r.resync = what + " at " + hexOf(code) + ", from " + trigger_name + " at " + hexOf(trigger);
+        r.resync_state = state;
         r.log.push_back("resync: " + what + " at " + hexOf(code) + ": nothing calls it on Switch and it reaches an unlock hook; "
                         "called from " + trigger_name + " at " + hexOf(trigger) + " (" + std::to_string(best_calls) +
                         " callers) on its 16th, 256th, 4096th... run; run counter at main+" + hexOf(state));
@@ -2045,6 +2071,7 @@ static std::vector<Target> ueRangeSites(const Image& img, const std::string& enu
 
 Result make(const std::string& main_nso, const std::vector<u8>& metadata, const std::vector<std::string>& string_ids) {
     Result r;
+    r.engine = metadata.empty() ? "unreal" : "unity";
     Image img;
     if (!loadImage(main_nso, img, r.why)) return r;
     {
@@ -2902,11 +2929,12 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
         r.log.resize(log_before);
         r.hooks.clear();
         r.resync.clear();
+        r.resync_state = 0;
         r.reenabled.clear();
         const u64 report = with_report ? cave_start : 0;
         // The report's status words after the bits, when they fit in the free memory after .bss.
         const u64 status = (r.bits + (nbits + 7) / 8 + 15) & ~15ull;
-        r.report_status = report && status + 12 <= ram_end ? status : 0;
+        r.report_status = report && status + 16 <= ram_end ? status : 0;
         const char magic[] = "IPS32";
         r.ips.assign(magic, magic + 5);
         if (spare_entry) {
@@ -3352,6 +3380,7 @@ static std::map<u64, std::string> managedMethodNames(const Image& img);
 
 Result makeEvents(const std::string& main_nso, const std::vector<EventSpec>& events, const std::vector<u8>& metadata) {
     Result r;
+    r.engine = "events";
     Image img;
     if (!loadImage(main_nso, img, r.why)) return r;
     buildId(img, r);
@@ -3810,6 +3839,7 @@ static bool spareRoom(const Image& img, const std::vector<u8>& metadata, u64 nee
 
 Result makeRecord(const std::string& main_nso, const std::vector<u8>& metadata) {
     Result r;
+    r.engine = "record";
     Image img;
     if (!loadImage(main_nso, img, r.why)) return r;
     buildId(img, r);
@@ -3992,6 +4022,7 @@ u32 bytesHash(const std::string& s) {
 // stub on Switch): hooked by name, like Unity's. Without one, the recording hook.
 Result makeGameMaker(const std::string& main_nso, const std::vector<std::string>& string_ids) {
     Result r;
+    r.engine = "gamemaker";
     Image img;
     if (!loadImage(main_nso, img, r.why)) return r;
     buildId(img, r);
@@ -4295,6 +4326,7 @@ bool queryName(const std::string& name) {
 
 Result makeNative(const std::string& main_nso, const std::vector<std::string>& string_ids) {
     Result r;
+    r.engine = "native";
     Image img;
     if (!loadImage(main_nso, img, r.why)) return r;
     buildId(img, r);
@@ -4974,7 +5006,7 @@ Result makeNative(const std::string& main_nso, const std::vector<std::string>& s
 
 // The hook's part of a TrophyNX list. Generated achievements carry "_source": kHookSource; a memory rule for an
 // achievement the list already had (with its own rule: TrophyNX takes one rule per achievement) is kept beside
-// it as "_hook_rule", which TrophyNX ignores; "_trophyscout_hook" at the top says what was added. Uninstalling
+// it as "_hook_rule" (TrophyNX 0.38.1+ reads it: either rule unlocks); "_trophyscout_hook" at the top says what was added. Uninstalling
 // removes exactly these.
 static const char* const kHookSource = "trophyscout-hook";
 
@@ -5256,15 +5288,34 @@ std::string infoText(const Result& r) {
     o += std::string("by_name ") + (r.by_name ? "1" : "0") + "\n";
     if (r.record) o += "record 1\n";
     if (!r.record) o += std::string("report ") + (hasReport(r) ? "1" : "0") + "\n";
-    if (r.report_status && hasReport(r)) o += "report_status " + hexOf(r.report_status) + "\n";
+    if (r.report_status && hasReport(r)) o += "report_status " + hexOf(r.report_status) + "\nreport_latch 1\n";
+    if (r.resync_state && !r.resync.empty()) o += "resync " + hexOf(r.resync_state) + " " + r.resync + "\n";
     for (const auto& h : r.hooks) {
         const u32 branch = 0x14000000u | (static_cast<u32>((static_cast<s64>(h.cave) - static_cast<s64>(h.address)) / 4) & 0x3FFFFFFu);
         o += "hook " + hexOf(h.address) + " " + hexOf(branch) + " " + h.method + "\n";
+    }
+    // Per hook, for the next build (hook::retarget): the masked code at its entry, then who it is.
+    for (size_t i = 0; i < r.hooks.size() && i < r.signatures.size(); ++i) {
+        if (r.signatures[i].empty()) continue;
+        o += "sig " + hexOf(r.hooks[i].address) + " " + r.signatures[i] + " " + (r.engine.empty() ? "-" : r.engine) + " " +
+             r.hooks[i].method + "\n";
     }
     for (const auto& a : r.achievements) {
         o += "ach " + std::to_string(a.value) + " " + a.name + "\t" + a.display + "\n";
     }
     return o;
+}
+
+static bool unhexBytes(const std::string& t, std::vector<u8>& out) {
+    out.clear();
+    if (t.size() % 2) return false;
+    for (size_t i = 0; i < t.size(); i += 2) {
+        auto nib = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };
+        const int h = nib(t[i]), l = nib(t[i + 1]);
+        if (h < 0 || l < 0) return false;
+        out.push_back(static_cast<u8>(h << 4 | l));
+    }
+    return true;
 }
 
 bool parseInfo(const std::string& text, Info& out, std::string& why) {
@@ -5286,6 +5337,28 @@ bool parseInfo(const std::string& text, Info& out, std::string& why) {
         else if (key == "record") out.record = rest == "1";
         else if (key == "report") out.report = rest == "1" ? 1 : 0;
         else if (key == "report_status") out.report_status = std::strtoull(rest.c_str(), nullptr, 0);
+        else if (key == "report_latch") out.report_latch = rest == "1";
+        else if (key == "resync") {
+            char* end = nullptr;
+            out.resync_state = std::strtoull(rest.c_str(), &end, 0);
+            out.resync = *end == ' ' ? std::string(end + 1) : std::string(end);
+        } else if (key == "sig") {
+            // sig <address> <bytes hex> <mask hex> <engine> <identity...>
+            Info::Sig g;
+            size_t p = 0;
+            auto word = [&]() {
+                const size_t e = rest.find(' ', p);
+                std::string w = rest.substr(p, e == std::string::npos ? std::string::npos : e - p);
+                p = e == std::string::npos ? rest.size() : e + 1;
+                return w;
+            };
+            g.address = std::strtoull(word().c_str(), nullptr, 0);
+            const std::string b = word(), m = word();
+            g.engine = word();
+            if (g.engine == "-") g.engine.clear();
+            g.identity = rest.substr(p);
+            if (unhexBytes(b, g.bytes) && unhexBytes(m, g.mask) && g.bytes.size() == g.mask.size()) out.sigs.push_back(g);
+        }
         else if (key == "hook") {
             char* end = nullptr;
             const u64 addr = std::strtoull(rest.c_str(), &end, 0);
@@ -5449,6 +5522,121 @@ bool isBr(u32 w) { return (w & 0xFFFFFC1Fu) == 0xD61F0000u; }
 
 } // namespace
 
+// ---- update-resilient signatures (hook.txt "sig" lines) and retargeting ----------------------------------------
+
+u32 signatureMask(u32 w, u32 page_regs) {
+    if ((w & 0x1F000000u) == 0x10000000u) return 0x9F00001Fu;                     // adr / adrp: immlo, immhi
+    if ((w & 0x7C000000u) == 0x14000000u) return 0xFC000000u;                     // b / bl: imm26
+    if ((w & 0xFF000010u) == 0x54000000u) return 0xFF00001Fu;                     // b.cond: imm19
+    if ((w & 0x7E000000u) == 0x34000000u) return 0xFF00001Fu;                     // cbz / cbnz: imm19
+    if ((w & 0x7E000000u) == 0x36000000u) return 0xFFF8001Fu;                     // tbz / tbnz: imm14
+    if ((w & 0x3B000000u) == 0x18000000u) return 0xFF00001Fu;                     // ldr (literal), prfm: imm19
+    const u32 rn = (w >> 5) & 31;
+    const bool paged = rn != 31 && (page_regs >> rn & 1);
+    if (paged && (w & 0x7F800000u) == 0x11000000u) return 0xFFC003FFu;            // add wD/xD, xPage, #:lo12:
+    if (paged && (w & 0x3B000000u) == 0x39000000u) return 0xFFC003FFu;            // ldr / str [xPage, #:lo12:]
+    return 0xFFFFFFFFu;
+}
+
+bool signatureAt(const std::vector<u8>& mem, u64 at, u64 text_lo, u64 text_hi, std::vector<u8>& bytes, std::vector<u8>& mask) {
+    bytes.clear();
+    mask.clear();
+    if (at < text_lo || at + 4 > text_hi || at % 4) return false;
+    u32 page_regs = 0;   // registers an adrp in the window set: their :lo12: users move with the data
+    for (u32 k = 0; k < kSignatureWords && at + 4ull * k + 4 <= text_hi && at + 4ull * k + 4 <= mem.size(); ++k) {
+        u32 w;
+        std::memcpy(&w, &mem[at + 4ull * k], 4);
+        const u32 m = signatureMask(w, page_regs);
+        if ((w & 0x9F000000u) == 0x90000000u) page_regs |= 1u << (w & 31);
+        for (int b = 0; b < 4; ++b) {
+            bytes.push_back(static_cast<u8>((w & m) >> (8 * b)));
+            mask.push_back(static_cast<u8>(m >> (8 * b)));
+        }
+    }
+    return bytes.size() >= 16;
+}
+
+static std::string hexBytes(const std::vector<u8>& v) {
+    static const char* d = "0123456789ABCDEF";
+    std::string o;
+    for (u8 b : v) o += d[b >> 4], o += d[b & 15];
+    return o;
+}
+
+
+static void signHooks(const std::vector<u8>& mem, u64 text_lo, u64 text_hi, Result& r) {
+    r.signatures.clear();
+    if (r.record) return;   // recording hooks: thousands, and a diagnostic, not a target to carry over
+    for (const auto& h : r.hooks) {
+        std::vector<u8> b, m;
+        r.signatures.push_back(signatureAt(mem, h.address, text_lo, text_hi, b, m) ? hexBytes(b) + " " + hexBytes(m) : std::string());
+    }
+}
+
+std::vector<Retarget> retargetImage(const std::vector<u8>& mem, u64 text_off, u64 text_size, const Info& old) {
+    std::vector<Retarget> out;
+    const u64 lo = text_off, hi = std::min<u64>(text_off + text_size, mem.size());
+    for (const auto& s : old.sigs) {
+        Retarget t;
+        t.old_address = s.address;
+        t.engine = s.engine;
+        t.identity = s.identity;
+        const size_t n = std::min(s.bytes.size(), s.mask.size()) / 4;
+        if (n < 4) {
+            t.status = "no signature";
+            out.push_back(t);
+            continue;
+        }
+        std::vector<u32> want(n), mask(n);
+        for (size_t k = 0; k < n; ++k) {
+            std::memcpy(&want[k], &s.bytes[4 * k], 4);
+            std::memcpy(&mask[k], &s.mask[4 * k], 4);
+        }
+        for (u64 a = lo; a + 4 * n <= hi; a += 4) {
+            u32 w;
+            std::memcpy(&w, &mem[a], 4);
+            if ((w & mask[0]) != want[0]) continue;
+            size_t k = 1;
+            for (; k < n; ++k) {
+                std::memcpy(&w, &mem[a + 4 * k], 4);
+                if ((w & mask[k]) != want[k]) break;
+            }
+            if (k < n) continue;
+            ++t.matches;
+            if (t.found.size() < 8) t.found.push_back(a);
+        }
+        t.status = t.matches == 0 ? "missing" : t.matches > 1 ? "ambiguous" : t.found[0] == s.address ? "same" : "moved";
+        out.push_back(t);
+    }
+    return out;
+}
+
+bool retarget(const std::string& new_main_nso, const Info& old, std::vector<Retarget>& out, std::string& why) {
+    out.clear();
+    if (old.sigs.empty()) {
+        why = "the old hook.txt has no signatures (written before 0.16.7, or a recording hook): make the hook again";
+        return false;
+    }
+    Image img;
+    if (!loadImage(new_main_nso, img, why)) return false;
+    out = retargetImage(img.mem, img.text_off, img.text_size, old);
+    return true;
+}
+
+std::string retargetLine(const Retarget& t) {
+    std::string o = t.status + " " + hexOf(t.old_address);
+    if (t.status == "same" || t.status == "moved") o += " -> " + hexOf(t.found[0]);
+    if (t.status == "ambiguous") {
+        o += " -> " + std::to_string(t.matches) + " matches:";
+        for (u64 a : t.found) o += " " + hexOf(a);
+        if (t.matches > t.found.size()) o += " ...";
+        o += " (not guessed)";
+    }
+    if (t.status == "missing") o += " -> no match in the new main (the function changed: not guessed)";
+    if (!t.identity.empty()) o += "  " + (t.engine.empty() ? std::string() : t.engine + " ") + t.identity;
+    return o;
+}
+
 bool verifyImage(const std::vector<u8>& mem, u64 text_off, u64 text_size, u64 ro_off, u64 end, u64 mapped, Result& r,
                  std::vector<std::string>& problems) {
     problems.clear();
@@ -5592,6 +5780,14 @@ bool verifyImage(const std::vector<u8>& mem, u64 text_off, u64 text_size, u64 ro
         problems.push_back("bits at " + hexOf(r.bits) + " (" + std::to_string((nbits + 7) / 8) + " bytes) are outside the free bytes after .bss (" +
                            hexOf(end) + "-" + hexOf(mapped) + ")");
     }
+    if (r.report_status && (r.report_status < end || r.report_status + 16 > mapped)) {
+        problems.push_back("direct report status at " + hexOf(r.report_status) + " is outside the free bytes after .bss");
+    }
+    if (r.resync_state && (r.resync_state < end || r.resync_state + 16 > mapped ||
+                           (r.report_status && r.resync_state < r.report_status + 16 && r.report_status < r.resync_state + 16))) {
+        problems.push_back("resync state at " + hexOf(r.resync_state) + " is outside the free bytes after .bss or overlaps the report's status");
+    }
+    if (problems.empty()) signHooks(mem, text_off, text_off + text_size, r);
     return problems.empty();
 }
 
@@ -5609,6 +5805,12 @@ bool verify(const std::string& main_nso, Result& r) {
     for (size_t i = 0; i < problems.size() && i < 3; ++i) detail += (i ? "; " : "") + problems[i];
     if (problems.size() > 3) detail += "; " + std::to_string(problems.size() - 3) + " more";
     if (problems.empty()) {
+        if (!r.resync.empty()) {
+            addCheck(r, "resync", true,
+                     "calls " + r.resync + " on its 16th, 256th, 4096th... run. If the game crashes or freezes soon after "
+                     "loading, suspect the resync first: uninstall the hook and report it (the check shows calls started "
+                     "vs. returned)");
+        }
         addCheck(r, "patch structure", true,
                  std::to_string(r.hooks.size()) + " hook(s): entries, caves, way back, bounds and memory checked against build " +
                      r.build_id.substr(0, 16));

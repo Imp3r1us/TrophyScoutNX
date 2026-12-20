@@ -460,6 +460,33 @@ bool runHook(Context& c, std::string& res) {
     }
     h.set("targets", targets);
     h.set("targets_total", jnum(static_cast<long long>(c.hook.hooks.size())));
+    if (!c.o.retarget_dir.empty()) {   // an earlier build's hooks, found again in this main by their signatures
+        const std::string tid = c.g.title_id.empty() ? c.g.id : c.g.title_id;
+        std::string text, why;
+        if (readFile(c.o.retarget_dir + "/" + tid + "/hook.txt", text) || readFile(c.o.retarget_dir + "/" + tid + ".txt", text)) {
+            hook::Info old;
+            std::vector<hook::Retarget> rt;
+            json::Value a = json::Value::array();
+            if (hook::parseInfo(text, old, why) && hook::retarget(c.g.main_path, old, rt, why)) {
+                for (const auto& t : rt) {
+                    json::Value x = json::Value::object();
+                    x.set("old_address", jstr("main+" + hex(t.old_address)));
+                    x.set("status", jstr(t.status));
+                    x.set("matches", jnum(static_cast<long long>(t.matches)));
+                    std::vector<std::string> found;
+                    for (u64 f : t.found) found.push_back("main+" + hex(f));
+                    x.set("found", jstrs(found));
+                    x.set("engine", jstr(t.engine));
+                    x.set("identity", jstr(t.identity));
+                    a.items.push_back(x);
+                    if (t.status != "same" && t.status != "moved") c.r.warnings.push_back("retarget: " + hook::retargetLine(t));
+                }
+            } else {
+                c.r.warnings.push_back("retarget: " + why);
+            }
+            h.set("retarget", a);
+        }
+    }
     std::vector<std::string> log(c.hook.log.begin(), c.hook.log.begin() + std::min<size_t>(c.hook.log.size(), 200));
     h.set("log", jstrs(log));
     // Every function the finder looked at, with code facts and explained evidence (discovery.h).
@@ -995,7 +1022,7 @@ const std::vector<Stage>& registry() {
         {"unreal_reflection", 1, "main (Unreal) -> achievement UENUMs (hook::unrealAchievementEnums)", preUnreal, runUnreal},
         {"reference_lists", 1, "list providers -> accepted / ambiguous / rejected lists, merged definitions (reflist)", preLists, runLists},
         {"gamemaker_events", 1, "events file -> event hooks or recording request (hook::parseEvents)", preGameMaker, runGameMaker},
-        {"hook", 2, "main + metadata / events / ids -> hook candidate, checks, package (hook::make*, as main.cpp chooses)", preHook, runHook},
+        {"hook", 3, "main + metadata / events / ids -> hook candidate, checks, package (hook::make*, as main.cpp chooses)", preHook, runHook},
         {"save_snapshots", 1, "saves/<snapshot>/ -> changing fields, categories, correlations (pc/saves)", preSaves, runSaves},
         {"candidates", 1, "all of the above -> engine confidence, resources, findings, achievement candidates", preCandidates, runCandidates},
         {"draft", 1, "analysis -> drafts/<id>.json + provenance, schema checks (analyzer::writeTrophyDraft)", preDraft, runDraft},

@@ -3,6 +3,7 @@
 #include "json.h"
 #include "memsearch.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -36,6 +37,9 @@ struct FakeMem {
     void put32(u64 a, u32 v) { std::memcpy(at(a), &v, 4); }
     void put16(u64 a, u16 v) { std::memcpy(at(a), &v, 2); }
     void put64(u64 a, u64 v) { std::memcpy(at(a), &v, 8); }
+    void put8(u64 a, u8 v) { *at(a) = v; }
+    void putF32(u64 a, float v) { std::memcpy(at(a), &v, 4); }
+    void putF64(u64 a, double v) { std::memcpy(at(a), &v, 8); }
     Reader reader() {
         return [this](u64 a, void* out, size_t n) {
             for (size_t i = 0; i < regions.size(); ++i) {
@@ -59,6 +63,18 @@ std::string slurp(const std::string& p) {
     return s;
 }
 
+u64 rawF32(float f) {
+    u32 b;
+    std::memcpy(&b, &f, 4);
+    return b;
+}
+u64 rawF64(double d) {
+    u64 b;
+    std::memcpy(&b, &d, 8);
+    return b;
+}
+u64 rawS32(s32 v) { return static_cast<u32>(v); }
+
 const json::Value* findAch(const json::Value& root, const std::string& id) {
     const json::Value* achs = root.get("achievements");
     if (!achs) return nullptr;
@@ -71,13 +87,47 @@ const json::Value* findAch(const json::Value& root, const std::string& id) {
 
 int runMemsearchTests(const std::string& tmp) {
     // ---- comparisons
-    MCHECK(keep(Op::Equal, 1, 5, 5, 4) && !keep(Op::Equal, 5, 4, 5, 4));
-    MCHECK(keep(Op::Changed, 1, 2, 0, 4) && !keep(Op::Changed, 2, 2, 0, 4));
-    MCHECK(keep(Op::Unchanged, 2, 2, 0, 4));
-    MCHECK(keep(Op::Increased, 2, 3, 0, 1) && !keep(Op::Increased, 3, 2, 0, 1));
-    MCHECK(keep(Op::Decreased, 3, 2, 0, 2));
-    MCHECK(keep(Op::IncreasedBy, 9, 10, 1, 4) && !keep(Op::IncreasedBy, 9, 11, 1, 4) && !keep(Op::IncreasedBy, 10, 9, 0xFFFFFFFF, 4));
-    MCHECK(keep(Op::DecreasedBy, 10, 7, 3, 2));
+    MCHECK(keep(Op::Equal, Type::U32, 1, 5, 5) && !keep(Op::Equal, Type::U32, 5, 4, 5));
+    MCHECK(keep(Op::Changed, Type::U32, 1, 2, 0) && !keep(Op::Changed, Type::U32, 2, 2, 0));
+    MCHECK(keep(Op::Unchanged, Type::U32, 2, 2, 0));
+    MCHECK(keep(Op::Increased, Type::U8, 2, 3, 0) && !keep(Op::Increased, Type::U8, 3, 2, 0));
+    MCHECK(keep(Op::Decreased, Type::U16, 3, 2, 0));
+    MCHECK(keep(Op::IncreasedBy, Type::U32, 9, 10, 1) && !keep(Op::IncreasedBy, Type::U32, 9, 11, 1) &&
+           !keep(Op::IncreasedBy, Type::U32, 10, 9, 0xFFFFFFFF));
+    MCHECK(keep(Op::DecreasedBy, Type::U16, 10, 7, 3));
+    MCHECK(keep(Op::NotEqual, Type::U32, 0, 4, 5) && !keep(Op::NotEqual, Type::U32, 0, 5, 5));
+    MCHECK(keep(Op::Less, Type::U32, 0, 4, 5) && !keep(Op::Less, Type::U32, 0, 5, 5));
+    MCHECK(keep(Op::Greater, Type::U32, 0, 6, 5) && !keep(Op::Greater, Type::U32, 0, 5, 5));
+    MCHECK(keep(Op::Equal, Type::U32, 0, 7, 7, 0.5) && !keep(Op::Equal, Type::U32, 0, 7, 7.4, 0.5));   // integers: exact
+    // s32: below zero
+    MCHECK(asNumber(rawS32(-5), Type::S32) == -5 && asNumber(rawS32(-5), Type::U32) == 4294967291.0);
+    MCHECK(keep(Op::Increased, Type::S32, rawS32(-5), rawS32(-3), 0) && !keep(Op::Increased, Type::U32, rawS32(-5), 3, 0));
+    MCHECK(keep(Op::IncreasedBy, Type::S32, rawS32(-5), rawS32(-3), 2) && keep(Op::Less, Type::S32, 0, rawS32(-1), 0));
+    MCHECK(keep(Op::DecreasedBy, Type::S32, rawS32(1), rawS32(-2), 3));
+    // f32 / f64: a tolerance
+    MCHECK(asNumber(rawF32(12.5f), Type::F32) == 12.5 && asNumber(rawF64(-0.25), Type::F64) == -0.25);
+    MCHECK(keep(Op::Equal, Type::F32, 0, rawF32(12.4999f), 12.5, 0.01) && !keep(Op::Equal, Type::F32, 0, rawF32(12.4999f), 12.5, 0));
+    MCHECK(keep(Op::Unchanged, Type::F32, rawF32(1.0f), rawF32(1.004f), 0, 0.01) &&
+           !keep(Op::Changed, Type::F32, rawF32(1.0f), rawF32(1.004f), 0, 0.01));
+    MCHECK(keep(Op::Changed, Type::F32, rawF32(1.0f), rawF32(1.004f), 0, 0));
+    MCHECK(!keep(Op::Increased, Type::F32, rawF32(1.0f), rawF32(1.004f), 0, 0.01) &&
+           keep(Op::Increased, Type::F32, rawF32(1.0f), rawF32(1.5f), 0, 0.01));
+    MCHECK(keep(Op::IncreasedBy, Type::F64, rawF64(0.1), rawF64(0.3), 0.2, 1e-9));   // 0.3 - 0.1 isn't exactly 0.2
+    MCHECK(keep(Op::DecreasedBy, Type::F32, rawF32(100.0f), rawF32(99.9f), 0.1, 0.001));
+    const u64 nan32 = 0x7FC00000u, inf32 = 0x7F800000u;
+    MCHECK(!keep(Op::Equal, Type::F32, 0, nan32, 0, 1e30) && !keep(Op::Changed, Type::F32, 0, inf32, 0, 0));
+    MCHECK(keep(Op::Changed, Type::F32, nan32, rawF32(2.0f), 0, 0) && !keep(Op::Increased, Type::F32, nan32, rawF32(2.0f), 0, 0));
+    // A flag: was 0, now not; or exactly these bits changed. Never on floats.
+    MCHECK(keep(Op::BitFlip, Type::U8, 0, 1, 0) && keep(Op::BitFlip, Type::U8, 0, 0x80, 0) && !keep(Op::BitFlip, Type::U8, 1, 3, 0));
+    MCHECK(!keep(Op::BitFlip, Type::U8, 0, 0, 0) && !keep(Op::BitFlip, Type::U8, 1, 0, 0));
+    MCHECK(keep(Op::BitFlip, Type::U8, 4, 6, 2) && keep(Op::BitFlip, Type::U32, 6, 4, 2) && !keep(Op::BitFlip, Type::U8, 4, 7, 2));
+    MCHECK(!keep(Op::BitFlip, Type::F32, 0, rawF32(1.0f), 0));
+    // Types and numbers
+    Type t = Type::U8;
+    MCHECK(parseType("f64", t) && t == Type::F64 && !parseType("u64", t) && typeSize(Type::F64) == 8 && typeSize(Type::S32) == 4);
+    MCHECK(numberText(3, Type::U32) == "3" && numberText(-7, Type::S32) == "-7" && numberText(12.5, Type::F32) == "12.5");
+    MCHECK(numberText(asNumber(rawF32(0.1f), Type::F32), Type::F32) == "0.1" && numberText(-0.0, Type::F64) == "0");
+    MCHECK(numberText(std::nan(""), Type::F32) == "0" && numberText(1e30, Type::F64) == "1e+30");
 
     // ---- a fake game: main's data, a heap block
     Bases b;
@@ -102,17 +152,17 @@ int runMemsearchTests(const std::string& tmp) {
     u64 n = 0;
     std::string why;
     double last = -1;
-    MCHECK(searchKnown(both, m.reader(), 4, 1234, c1, n, why, [&](double p) { last = p; }) && n == 2);
+    MCHECK(searchKnown(both, m.reader(), Type::U32, 1234, 0, c1, n, why, [&](double p) { last = p; }) && n == 2);
     MCHECK(last >= 0 && last <= 1);
-    std::vector<Cand> cs = readCands(c1, 0, 10);
+    std::vector<Cand> cs = readCands(c1, Type::U32, 0, 10);
     MCHECK(cs.size() == 2 && cs[0].addr == decoy && cs[1].addr == gallery && cs[1].value == 1234);
-    MCHECK(readCands(c1, 1, 10).size() == 1);
+    MCHECK(readCands(c1, Type::U32, 1, 10).size() == 1);
 
     State s;
     s.tid = "010017A0128C4000";
     s.build = "0123456789ABCDEF";
     s.pid = 77;
-    s.width = 4;
+    s.type = Type::U32;
     s.scope = 3;
     s.step = 1;
     s.count = n;
@@ -121,39 +171,111 @@ int runMemsearchTests(const std::string& tmp) {
     s.history.push_back("u32 equal to 1234: 2");
     State back;
     MCHECK(parseState(writeState(s), back));
-    MCHECK(back.tid == s.tid && back.build == s.build && back.pid == 77 && back.width == 4 && back.count == 2 && !back.snapshot);
+    MCHECK(back.tid == s.tid && back.build == s.build && back.pid == 77 && back.type == Type::U32 && back.count == 2 && !back.snapshot);
     MCHECK(back.regions.size() == 2 && back.regions[1].base == b.heap + 0x200000 && back.regions[1].kind == Kind::Heap);
     MCHECK(back.bases.heap == b.heap && back.bases.main_size == b.main_size && back.history.size() == 1);
     MCHECK(!parseState("garbage", back));
+    State fs = s;
+    fs.type = Type::F32;
+    fs.eps = 0.01;
+    MCHECK(parseState(writeState(fs), back) && back.type == Type::F32 && back.eps == 0.01);
+    MCHECK(parseState("tid=0100\nwidth=2\n", back) && back.type == Type::U16);   // a search saved before typed searches
 
     // The player buys a gallery item: 1235.
     m.put32(gallery, 1235);
     MCHECK(refine(s, c1, m.reader(), Op::Increased, 0, c2, n, why) && n == 1);
-    cs = readCands(c2, 0, 5);
+    cs = readCands(c2, Type::U32, 0, 5);
     MCHECK(cs.size() == 1 && cs[0].addr == gallery && cs[0].value == 1235);
     MCHECK(refine(s, c1, m.reader(), Op::Equal, 1235, c3, n, why) && n == 1);
-    MCHECK(refine(s, c1, m.reader(), Op::Unchanged, 0, c3, n, why) && n == 1 && readCands(c3, 0, 1)[0].addr == decoy);
+    MCHECK(refine(s, c1, m.reader(), Op::Unchanged, 0, c3, n, why) && n == 1 && readCands(c3, Type::U32, 0, 1)[0].addr == decoy);
     MCHECK(!refine(s, tmp + "/ms_none.bin", m.reader(), Op::Changed, 0, c3, n, why) && !why.empty());
 
     // ---- unknown value: a snapshot, then increased / increased by
     const u64 wins = b.heap + 0x200000 + 0x30;
     m.put16(wins, 5);
     State u = s;
-    u.width = 2;
+    u.type = Type::U16;
     u.snapshot = true;
     const std::string snap = tmp + "/ms_snap.bin";
-    MCHECK(snapshot(both, m.reader(), 2, snap, n, why) && n == (0x8000 + 0x180000) / 2);
+    MCHECK(snapshot(both, m.reader(), Type::U16, snap, n, why) && n == (0x8000 + 0x180000) / 2);
     u.count = n;
     m.put16(wins, 6);                      // a tournament won
     m.put16(b.main + 0x20400, 3);          // noise: something else went up by 3
     m.put32(gallery, 1000);                // and something went down
     MCHECK(refine(u, snap, m.reader(), Op::Increased, 0, c1, n, why) && n == 2);
-    MCHECK(refine(u, snap, m.reader(), Op::IncreasedBy, 1, c2, n, why) && n == 1 && readCands(c2, 0, 1)[0].addr == wins);
+    MCHECK(refine(u, snap, m.reader(), Op::IncreasedBy, 1, c2, n, why) && n == 1 && readCands(c2, Type::U16, 0, 1)[0].addr == wins);
     MCHECK(refine(u, snap, m.reader(), Op::Changed, 0, c3, n, why) && n == 3);   // wins, noise, gallery's low half
     u.snapshot = false;
     u.count = 1;
     m.put16(wins, 7);
-    MCHECK(refine(u, c2, m.reader(), Op::IncreasedBy, 1, c3, n, why) && n == 1 && readCands(c3, 0, 1)[0].value == 7);
+    MCHECK(refine(u, c2, m.reader(), Op::IncreasedBy, 1, c3, n, why) && n == 1 && readCands(c3, Type::U16, 0, 1)[0].value == 7);
+
+    // ---- other types, on a small clean memory
+    {
+        FakeMem f;
+        f.add(b.main + 0x20000, 0x2000, Kind::Main);
+        f.add(b.heap + 0x100000, 0x100000, Kind::Heap);   // exactly one 1 MB read
+        const std::vector<Region> rs = inScope(f.regions, 3);
+        const u64 hp = b.heap + 0x100040, hp2 = b.heap + 0x1FFFF8, mn = b.main + 0x20010;
+        State fst = s;
+        fst.regions = rs;
+        // f32: health shown as 12.5; the other one is 12.4999 (rounding), a third is NaN.
+        f.putF32(hp, 12.5f);
+        f.putF32(mn, 12.4999f);
+        f.put32(mn + 4, 0x7FC00000u);
+        MCHECK(searchKnown(rs, f.reader(), Type::F32, 12.5, 0.01, c1, n, why) && n == 2);
+        MCHECK(searchKnown(rs, f.reader(), Type::F32, 12.5, 0, c1, n, why) && n == 1);
+        cs = readCands(c1, Type::F32, 0, 4);
+        MCHECK(cs.size() == 1 && cs[0].addr == hp && asNumber(cs[0].value, Type::F32) == 12.5);
+        fst.type = Type::F32;
+        fst.eps = 0.01;
+        MCHECK(searchKnown(rs, f.reader(), Type::F32, 12.5, 0.01, c1, n, why) && n == 2);
+        f.putF32(hp, 10.0f);   // hit: -2.5
+        MCHECK(refine(fst, c1, f.reader(), Op::DecreasedBy, 2.5, c2, n, why) && n == 1 && readCands(c2, Type::F32, 0, 1)[0].addr == hp);
+        MCHECK(refine(fst, c1, f.reader(), Op::Less, 11, c2, n, why) && n == 1);
+        MCHECK(refine(fst, c1, f.reader(), Op::NotEqual, 10, c2, n, why) && n == 1 && readCands(c2, Type::F32, 0, 1)[0].addr == mn);
+        // f64: 8-byte records, read every 8 bytes; the last one of the region is found too.
+        f.putF64(hp2, 3.25);
+        MCHECK(searchKnown(rs, f.reader(), Type::F64, 3.25, 0, c1, n, why) && n == 1);
+        cs = readCands(c1, Type::F64, 0, 4);
+        MCHECK(cs.size() == 1 && cs[0].addr == hp2 && asNumber(cs[0].value, Type::F64) == 3.25);
+        fst.type = Type::F64;
+        fst.count = 1;
+        f.putF64(hp2, 3.75);
+        MCHECK(refine(fst, c1, f.reader(), Op::IncreasedBy, 0.5, c2, n, why) && n == 1);
+        MCHECK(readCands(c2, Type::F64, 0, 1)[0].value == rawF64(3.75));
+        // s32: a balance below zero
+        f.put32(hp + 0x100, static_cast<u32>(-5));
+        MCHECK(searchKnown(rs, f.reader(), Type::S32, -5, 0, c1, n, why) && n == 1);
+        MCHECK(searchKnown(rs, f.reader(), Type::U32, -5, 0, c3, n, why) && n == 0);       // u32 can't be negative
+        MCHECK(searchKnown(rs, f.reader(), Type::S32, 4294967291.0, 0, c3, n, why) && n == 0);
+        fst.type = Type::S32;
+        fst.count = 1;
+        f.put32(hp + 0x100, static_cast<u32>(-3));
+        MCHECK(refine(fst, c1, f.reader(), Op::IncreasedBy, 2, c2, n, why) && n == 1);
+        MCHECK(asNumber(readCands(c2, Type::S32, 0, 1)[0].value, Type::S32) == -3);
+        u64 rv = 0;
+        MCHECK(readValue(f.reader(), hp + 0x100, Type::S32, rv) && asNumber(rv, Type::S32) == -3);
+        // A flag (u8 snapshot): one byte goes 0 -> 1, another 4 -> 6 (bit 1), a third 0 -> 0x80.
+        const u64 flag = b.main + 0x20100, bits = b.main + 0x20101, other = b.heap + 0x100200;
+        f.put8(bits, 4);
+        State fl = fst;
+        fl.type = Type::U8;
+        fl.snapshot = true;
+        MCHECK(snapshot(rs, f.reader(), Type::U8, snap, n, why) && n == 0x2000 + 0x100000);
+        fl.count = n;
+        f.put8(flag, 1);
+        f.put8(bits, 6);
+        f.put8(other, 0x80);
+        MCHECK(refine(fl, snap, f.reader(), Op::BitFlip, 0, c1, n, why) && n == 2);
+        cs = readCands(c1, Type::U8, 0, 4);
+        MCHECK(cs.size() == 2 && cs[0].addr == flag && cs[1].addr == other && cs[1].value == 0x80);
+        MCHECK(refine(fl, snap, f.reader(), Op::BitFlip, 2, c2, n, why) && n == 1 && readCands(c2, Type::U8, 0, 1)[0].addr == bits);
+        fl.snapshot = false;
+        fl.count = 2;
+        f.put8(flag, 0);
+        MCHECK(refine(fl, c1, f.reader(), Op::BitFlip, 1, c3, n, why) && n == 1 && readCands(c3, Type::U8, 0, 1)[0].addr == flag);
+    }
 
     // ---- pointer paths to a heap value
     // main+20200 -> object at heap+200100, counter at +48. main+20300 -> table at heap+210000, its +18 -> the object.
@@ -183,8 +305,8 @@ int runMemsearchTests(const std::string& tmp) {
     m.put32(obj + 0x1000 + 0x48, 43);
     Chain c;
     u64 a = 0;
-    u32 v = 0;
-    MCHECK(parseChain("[main+20200]+48", c) && resolve(c, b, m.reader(), a) && readValue(m.reader(), a, 4, v) && v == 43);
+    u64 v = 0;
+    MCHECK(parseChain("[main+20200]+48", c) && resolve(c, b, m.reader(), a) && readValue(m.reader(), a, Type::U32, v) && v == 43);
     MCHECK(parseChain("[[main+1]]+2", c) && c.offsets.size() == 3 && c.offsets[1] == 0 && c.text() == "[[main+1]+0]+2");
     MCHECK(parseChain("main+2D21A90", c) && c.offsets.size() == 1 && c.text() == "main+2D21A90");
     MCHECK(!parseChain("[main+1", c) && !parseChain("heap+5", c) && !parseChain("[main+1]+", c));
@@ -217,7 +339,7 @@ int runMemsearchTests(const std::string& tmp) {
     // ---- rules into TrophyNX's list
     RuleSpec r;
     r.address = "[main+20200]+48";
-    r.width = 4;
+    r.type = Type::U32;
     r.target = 100;
     r.max = 99999;
     r.build = "0123456789ABCDEF";
@@ -273,6 +395,76 @@ int runMemsearchTests(const std::string& tmp) {
     RuleSpec bad = r;
     bad.build.clear();
     MCHECK(!addRule("", "T", "G", online, bad, out, what, why));
+
+    // ---- richer rules: floats, bit flags, "change"
+    MCHECK(suggestedMax(Type::U8, ">=", 5, true) == 0 && suggestedMax(Type::U32, ">=", 5, false) == 0);
+    MCHECK(suggestedMax(Type::U32, ">=", 100, true) == 9999999 && suggestedMax(Type::U32, ">=", 5e6, true) == 5e7);
+    MCHECK(suggestedMax(Type::S32, ">=", 1e9, true) == 2147483647.0 && suggestedMax(Type::U32, "&", 4, true) == 0);
+    MCHECK(suggestedMax(Type::F32, ">=", 12.5, true) == 9999999);
+    RuleSpec fr;
+    fr.address = "[main+20200]+48";
+    fr.build = "0123456789ABCDEF";
+    fr.type = Type::F32;
+    fr.target = 12.5;
+    fr.max = suggestedMax(fr.type, fr.cmp, fr.target, true);
+    MCHECK(checkRule(fr, why) && describe(fr) == "f32 at [main+20200]+48 >= 12.5, max 9999999");
+    MCHECK(addRule("", "010017A0128C4000", "JoJo", online, fr, out, what, why) && json::parse(out, root, why));
+    e = findAch(root, "ach_online_100");
+    if (e) {
+        const json::Value& rule = *e->get("rule");
+        MCHECK(rule.text("value_type") == "f32" && rule.get("target")->s == "12.5" && rule.get("max")->s == "9999999");
+        MCHECK(rule.get("target")->type == json::Value::Number && !rule.get("change"));
+    }
+    MCHECK(out.find("\"target\": 12.5") != std::string::npos);   // a plain JSON number
+    RuleSpec flagr;
+    flagr.address = "main+20100";
+    flagr.build = "0123456789ABCDEF";
+    flagr.type = Type::U8;
+    flagr.cmp = "&";
+    flagr.target = 4;
+    flagr.change = "becomes";
+    MCHECK(checkRule(flagr, why) && describe(flagr) == "u8 at main+20100 & 0x4, becomes");
+    MCHECK(addRule("", "010017A0128C4000", "JoJo", online, flagr, out, what, why) && json::parse(out, root, why));
+    e = findAch(root, "ach_online_100");
+    if (e) {
+        const json::Value& rule = *e->get("rule");
+        MCHECK(rule.text("cmp") == "&" && rule.text("target") == "0x4" && rule.get("target")->type == json::Value::String);
+        MCHECK(rule.text("change") == "becomes" && !rule.get("max") && rule.text("value_type") == "u8");
+    }
+    RuleSpec inc = r;
+    inc.type = Type::S32;
+    inc.target = 500;
+    inc.change = "increase";
+    MCHECK(checkRule(inc, why) && describe(inc) == "s32 at [main+20200]+48 >= 500, rise this session, max 99999");
+    MCHECK(addRule(out, "010017A0128C4000", "JoJo", online, inc, out2, what, why) && json::parse(out2, root, why));
+    e = findAch(root, "ach_online_100");
+    // Another kind of rule (change, type): replaces the flag rule, no build added to it.
+    if (e) MCHECK(e->get("rule")->text("change") == "increase" && e->get("rule")->get("builds")->members.size() == 1);
+    MCHECK(what.find("Added build") == std::string::npos);
+    // TrophyNX couldn't use these.
+    RuleSpec no = fr;
+    no.cmp = "==";
+    MCHECK(!checkRule(no, why) && why.find("exactly") != std::string::npos);
+    MCHECK(!addRule("", "T", "G", online, no, out, what, why));
+    no.cmp = "&";
+    MCHECK(!checkRule(no, why));
+    no = flagr;
+    no.target = 0;
+    MCHECK(!checkRule(no, why));
+    no.target = 256;   // doesn't fit a u8
+    MCHECK(!checkRule(no, why));
+    no = flagr;
+    no.change = "increase";
+    MCHECK(!checkRule(no, why));
+    no = fr;
+    no.cmp = "=>";
+    MCHECK(!checkRule(no, why));
+    no = fr;
+    no.change = "grow";
+    MCHECK(!checkRule(no, why));
+    no = fr;
+    no.target = std::nan("");
+    MCHECK(!checkRule(no, why));
 
     // On the "SD card": the list, then its .bak.
     const std::string sd = tmp + "/ms_sd";

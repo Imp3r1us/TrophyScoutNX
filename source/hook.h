@@ -64,10 +64,13 @@ struct Result {
     std::vector<Target> hooks;
     u64 counter = 0;                    // main offset of a u32 call counter (how often a hooked method ran)
     u64 bits = 0;                       // main offset of the bit array: value v -> byte bits + v/8, bit v%8
-    u64 report_status = 0;              // main offset of the direct report's 3 status words (0: none)
+    u64 report_status = 0;              // main offset of the direct report's 4 status words (0: none)
     std::vector<u8> ips;                // IPS32 patch
     std::string reenabled;              // emptied achievement classes sent back to their base's code ("" none)
     std::string resync;                 // the game's own resync of earned achievements, called by the hook ("" none)
+    u64 resync_state = 0;               // its cave's words: runs of the trigger, running, calls started (0: none)
+    std::string engine;                 // unity, unreal, gamemaker, native, events, record: hook.txt's signatures
+    std::vector<std::string> signatures;   // per hook (verify fills them): "<bytes hex> <mask hex>", see signature()
 };
 
 // main_nso: main as an NSO file (work/<id>/main_copy.nso). metadata: global-metadata.dat. string_ids: the
@@ -79,8 +82,8 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata,
 std::string trophyList(const Result& r, const std::string& title_id, const std::string& game_name);
 
 // Adds the hook to an existing TrophyNX list (existing empty: a new list). An achievement the list already has
-// (same id or name) keeps its rule, with the hook's beside it as "_hook_rule" (TrophyNX takes one rule per
-// achievement); one without a rule takes the hook's; the others are added with "_source": "trophyscout-hook".
+// (same id or name) keeps its rule, with the hook's beside it as "_hook_rule" (TrophyNX 0.38.1+: either unlocks;
+// a created list is laid over the game's own); one without a rule takes the hook's; the others are added with "_source": "trophyscout-hook".
 // unmergeList takes out exactly that (remove_file: the list was the hook's alone).
 struct MergeStats {
     size_t kept = 0;     // achievements the list had
@@ -115,6 +118,15 @@ struct Info {
     bool record = false;                        // run counters (u8 at bits + hook index), not achievements
     int report = -1;                            // the patch carries the direct report: 1 / 0, -1 = hook.txt before 0.15.21
     u64 report_status = 0;                      // its status words (attempts, connect result, send result), 0.16.5+
+    bool report_latch = false;                  // 4th status word: 0x10801 latched (no more connects this run), 0.16.7+
+    u64 resync_state = 0;                       // the resync cave's words (runs, running, calls started), 0.16.7+
+    std::string resync;                         // what it calls, from where
+    struct Sig {                                // "sig" lines, 0.16.7+: see signatureAt
+        u64 address = 0;
+        std::vector<u8> bytes, mask;
+        std::string engine, identity;
+    };
+    std::vector<Sig> sigs;
     std::vector<std::pair<u64, u32>> hooks;     // method address, the branch the patch puts there
     std::vector<std::string> methods;
     std::vector<Achievement> achievements;      // value, name, display
@@ -122,6 +134,26 @@ struct Info {
 std::string infoText(const Result& r);
 bool hasReport(const Result& r);   // the patch carries the direct report (its log says where the routine is)
 bool parseInfo(const std::string& text, Info& out, std::string& why);
+
+// Update-resilient signatures. The kSignatureWords instructions from a hook's target (clipped at .text's end), each
+// masked where it depends on where code or data sit: adr/adrp, b/bl, b.cond, cbz/cbnz, tbz/tbnz and literal loads
+// lose their offsets, and an add / ldr / str whose base an adrp in the window set loses its :lo12: immediate.
+// hook.txt: "sig <address> <masked bytes hex> <byte mask hex> <engine> <identity>" (verify() computes them).
+constexpr u32 kSignatureWords = 16;
+u32 signatureMask(u32 instruction, u32 page_regs);
+bool signatureAt(const std::vector<u8>& mem, u64 at, u64 text_lo, u64 text_hi, std::vector<u8>& bytes, std::vector<u8>& mask);
+// Where an old build's hooks are in a new main: each signature searched over all of .text. "same" / "moved": one
+// match (found[0]); "ambiguous": several (up to 8 listed), "missing": none; never a guess between them.
+struct Retarget {
+    u64 old_address = 0;
+    std::string engine, identity;
+    size_t matches = 0;
+    std::vector<u64> found;
+    std::string status;   // same, moved, ambiguous, missing, no signature
+};
+bool retarget(const std::string& new_main_nso, const Info& old, std::vector<Retarget>& out, std::string& why);
+std::vector<Retarget> retargetImage(const std::vector<u8>& mem, u64 text_off, u64 text_size, const Info& old);
+std::string retargetLine(const Retarget& t);   // "moved 0x1A37EF0 -> 0x1A38F10  unity Geometric...(achievementType)"
 
 // Unreal Engine games: the enums of achievement ids in main's reflection data (UENUMs), for the analysis.
 struct NamedEnum {
@@ -189,6 +221,8 @@ void summarize(Result& r);
 std::vector<u32> gmStringCaveCode(u64 cave, u64 counter, u64 bits, const std::vector<u32>& table, u32 displaced, u64 back,
                                   u64 report = 0);
 std::vector<u32> recordCaveCode(u64 cave, u64 slot, u32 displaced, u64 back);
+// The resync trigger's cave (see addResync): u32 runs at state, running at state + 4, calls started at state + 8.
+std::vector<u32> resyncCave(u64 cave, u64 state, u64 resync, const std::vector<u32>& moves, u32 displaced, u64 back);
 std::vector<u32> eventCaveCode(u64 cave, u64 counter, u64 bits, u32 bit, u32 displaced, u64 back, u64 report = 0);
 std::vector<u32> caveCode(u64 cave, u64 counter, u64 bits, u32 arg_register, u32 limit, u32 displaced, u64 back,
                           u64 report = 0);
@@ -212,8 +246,9 @@ u32 ueNameHash(std::string id);
 // sends {'TNXH', 1, build id bytes 0-7, main offset of the byte, mask} with the game's process id, closes the
 // session and returns; no port (older TrophyNX, module off) = nothing sent. The bit array stays the fallback.
 // Uses x9-x16 and the flags only (the caves run at a function's entry), keeps x0-x8 and the stack.
-// status (0.16.5): main offset of 3 u32 (16-aligned) the routine fills for the check: attempts, ConnectToNamedPort's
-// result, SendSyncRequest's result (0 = none).
+// status (0.16.5): main offset of 4 u32 (16-aligned) the routine fills for the check: attempts, ConnectToNamedPort's
+// result, SendSyncRequest's result (0 = none), and (0.16.7) the latch: 0x10801 (LimitReached) once a connect got it,
+// after which the routine returns at once for the rest of the run (no more svcs; the bits are still set).
 std::vector<u32> reportCode(u64 at, const std::string& build_id_hex, u64 status = 0);
 constexpr u64 kReportSize = 64 * 4;   // reportCode's size, 16-aligned
 // The 5 instructions after a bit's strb (flags from tst of the old byte and the mask): b.ne past them; add x9, x9,

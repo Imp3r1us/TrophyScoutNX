@@ -349,6 +349,14 @@ system call, and the routine kept the bit's place there. The routine now keeps t
 Unlocks still came through the memory rules; make the hook again to get instant reports. TrophyNX's log says
 `that report comes from a TrophyScout 0.15.20-0.15.21 patch` when it receives one.
 
+**Sturdier hooks (0.16.7).** When the game has no connection left to open (0x10801), the routine notes it and
+stops trying for the rest of the session: the bits are still set and TrophyNX reads them from memory. A hook that
+calls the game's own resync of earned achievements says so in its checks, and the running-game check shows how many
+resync calls started and returned: if the game crashes soon after loading, suspect the resync first and uninstall.
+`hook.txt` now holds a masked signature of each hooked function, so a PC tool can find it again in the game's next
+version (`hook_cli --retarget <old hook.txt> <new main.nso>`, `scout_batch --retarget`): one match, several, or none,
+never a guess.
+
 **Checking that it works, on the console.** Start the game, press HOME, open TrophyScout from the album
 and press **-** on the game list. Through Atmosphère's cheat service (`dmnt:cht`) it reads the running
 game's memory and shows whether the patch is applied (each hooked method's first instruction), how many
@@ -391,27 +399,36 @@ For games with no unlock to hook and a save TrophyScout can't read (JoJo's Bizar
 encrypts its whole `JOJOASB.S` with AES; Persona 5 Royal, Octopath Traveler), whose achievements are mostly
 counters in RAM. Open TrophyScout from the album over the running game and press **L**:
 
-- **search** a value you can see (u8 / u16 / u32) or an unknown one (a snapshot of the memory on the SD card),
-  in main's data, the heap or both;
-- **refine** after each return to the game: equal to, increased, increased by, decreased, decreased by,
-  changed, unchanged. TrophyScout closes when you go back to the game: the search is kept in
-  `sdmc:/switch/TrophyScout/memsearch/<TITLEID>/` (12-byte records streamed in 1 MB pieces: fits in applet mode);
+- **search** a value you can see or an unknown one (a snapshot of the memory on the SD card), in main's data,
+  the heap or both, as `u8`, `u16`, `u32`, `s32` (below zero), `f32` or `f64` (decimals: timers, health,
+  percentages). Floats match within a **tolerance** (0 to 1, 0.01 by default) so on-screen rounding doesn't
+  lose the real value;
+- **refine** after each return to the game: equal to, not equal to, below, above, increased, increased by,
+  decreased, decreased by, changed, unchanged, and **a flag flipped** (a value that was 0 and isn't any more,
+  or exactly the bits you name changed; integers only). TrophyScout closes when you go back to the game: the
+  search is kept in `sdmc:/switch/TrophyScout/memsearch/<TITLEID>/` (12-byte records, 16 for `f64`, streamed
+  in 1 MB pieces: fits in applet mode);
 - the **candidates** show as `main+offset` or `heap+offset` with their values then and now;
 - **pointer paths** for a heap value: main's data and the heap are searched for pointers that lead to it, up
   to 4 levels and a chosen largest offset (`[[main+X]+Y]+Z`, TrophyNX's address syntax), shortest first; after
   a game restart, typing the value on screen keeps the paths that still read it;
-- **A** on a candidate or a path writes a TrophyNX `memory` rule (`value_type`, `cmp: ">="`, the target from
-  the achievement's description, `builds` keyed by the first 16 hex digits of main's build id; a u32 pointer
-  path also gets `"max": 9999999` so a pointer read during a loading screen can't unlock it) for an achievement
-  of the game's TrophyNX list or Steam list (**R**), into `switch/TrophyNX/games/<TITLEID>.json` like the hook
+- **A** on a candidate or a path, then the achievement, opens the rule page: the comparison (`>=`, `>`, `<=`,
+  `<`, `==`, `!=`, or `&` for a flag's bits, written `"target": "0x4"`; floats take only `>=` `>` `<=` `<`
+  since TrophyNX compares them exactly), when it counts (always, `"change": "becomes"`: only once it turns
+  true during the session, or `"change": "increase"`: the target is how much it rose this session), the
+  target (from the achievement's description to start with) and a `max` above which the value is ignored
+  (suggested for 32-bit and float values read through a pointer or on the heap: at least 9999999, so a read
+  during a loading screen can't unlock it). The TrophyNX `memory` rule (`builds` keyed by the first 16 hex
+  digits of main's build id) is written for an achievement of the game's TrophyNX list or Steam list
+  (**R**), into `switch/TrophyNX/games/<TITLEID>.json` like the hook
   install: other achievements and rules kept, the list as it was in `.json.bak`, a replaced rule kept as
   `_rule_before_memsearch` (`_hook_rule` for an unlock hook's), new achievements marked
   `"_source": "trophyscout-memsearch"`. The same rule for another build adds that build.
 
-Limits: unsigned integers only (no floats), one value per rule with `>=` (edit the list for `==`, `&` or
-`all`); a snapshot of more than 4 GB is refused (use main only); more than 16 million candidates stop the
-search (use a wider type or a value other than 0 / 1); a search is tied to one game process. Not tested on
-hardware yet: the search, pointer and rule code is host-tested (`tests/memsearch_test.cpp`).
+Limits: one value per rule (edit the list for `all`, several conditions at once); a snapshot of more than 4 GB
+is refused (use main only); more than 16 million candidates stop the search (use a wider type or a value other
+than 0 / 1); a search is tied to one game process. Not tested on hardware yet: the search, pointer and rule
+code is host-tested (`tests/memsearch_test.cpp`).
 Step by step: [docs/INSTALL.md](docs/INSTALL.md), 7b.
 
 ## Many games at once (PC batch)

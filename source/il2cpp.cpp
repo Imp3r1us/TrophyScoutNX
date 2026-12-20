@@ -536,4 +536,24 @@ std::vector<Enum> Metadata::enums() const {
     return out;
 }
 
+u64 metadataExtent(const u8* p, size_t avail, u32 want_version) {
+    auto rd = [p](size_t at) {
+        return p[at] | (p[at + 1] << 8) | (p[at + 2] << 16) | (static_cast<u32>(p[at + 3]) << 24);
+    };
+    if (avail < 16 || rd(0) != 0xFAB11BAFu) return 0;
+    const u32 v = rd(4);
+    if (want_version ? v != want_version : (v < 16 || v > 107)) return 0;
+    const u32 stride = v >= 38 ? 12 : 8;
+    const u32 header = rd(8);
+    if (header < 0x80 || header > kMetadataHeaderMax || header > avail || (header - 8) % stride) return 0;
+    u64 end = header;
+    for (u32 h = 8; h + stride <= header; h += stride) {
+        const u64 off = rd(h), size = rd(h + 4);
+        if (off == 0 && size == 0) continue;
+        if (off < header || off + size > 0x10000000) return 0;
+        end = std::max(end, off + size);
+    }
+    return end;
+}
+
 } // namespace il2cpp

@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 namespace {
@@ -74,6 +75,82 @@ int runHookTests() {
         HCHECK(hook::hasReport(r) && hook::parseInfo(hook::infoText(r), info, why) && info.report == 1);
         HCHECK(hook::parseInfo("build AA\ncounter 0x10\nbits 0x14\nhook 0x8 0x14000002 M\n", info, why) && info.report == -1);
         HCHECK(!hook::parseInfo("# nothing\n", info, why));
+        // 0.16.7: the latch word, the resync's state and the signatures.
+        r.report_status = 0x2B0A010;
+        r.resync = "Game.Ach.Resync() at 0x100, from Game.Ach.Update at 0x200";
+        r.resync_state = 0x2B0A020;
+        r.engine = "unity";
+        r.signatures.push_back("FD7BBFA9000000941F2003D5C0035FD6 FFFFFFFF000000FCFFFFFFFFFFFFFFFF");
+        HCHECK(hook::parseInfo(hook::infoText(r), info, why) && info.report_status == 0x2B0A010 && info.report_latch);
+        HCHECK(info.resync_state == 0x2B0A020 && info.resync == r.resync);
+        HCHECK(info.sigs.size() == 1 && info.sigs[0].address == 0x1A37EF0 && info.sigs[0].engine == "unity" &&
+               info.sigs[0].identity == t.method && info.sigs[0].bytes.size() == 16 && info.sigs[0].mask.size() == 16 &&
+               info.sigs[0].bytes[0] == 0xFD && info.sigs[0].mask[7] == 0xFC);
+    }
+    // Signature masks: PC-relative offsets out, :lo12: immediates of an adrp's register out, the rest kept.
+    {
+        HCHECK(hook::signatureMask(0x94001234u, 0) == 0xFC000000u);        // bl
+        HCHECK(hook::signatureMask(0x17FFFFF0u, 0) == 0xFC000000u);        // b
+        HCHECK(hook::signatureMask(0xB0001E28u, 0) == 0x9F00001Fu);        // adrp x8
+        HCHECK(hook::signatureMask(0x54000041u, 0) == 0xFF00001Fu);        // b.ne
+        HCHECK(hook::signatureMask(0xB4000040u, 0) == 0xFF00001Fu);        // cbz x0
+        HCHECK(hook::signatureMask(0x37080040u, 0) == 0xFFF8001Fu);        // tbnz w0, #1
+        HCHECK(hook::signatureMask(0x58000040u, 0) == 0xFF00001Fu);        // ldr x0, literal
+        HCHECK(hook::signatureMask(0xF9400508u, 1u << 8) == 0xFFC003FFu);  // ldr x8, [x8, #8] after adrp x8
+        HCHECK(hook::signatureMask(0xF9400508u, 0) == 0xFFFFFFFFu);        // ... not after one
+        HCHECK(hook::signatureMask(0x91002108u, 1u << 8) == 0xFFC003FFu);  // add x8, x8, #8 after adrp x8
+        HCHECK(hook::signatureMask(0xA9BF7BFDu, 0xFFFFFFFFu) == 0xFFFFFFFFu);   // stp x29, x30 (base sp)
+    }
+    // Retargeting: the same function at another address with other call / data offsets resolves; a twin is
+    // ambiguous; a changed body is missing.
+    {
+        auto put = [](std::vector<u8>& m, u64 at, const std::vector<u32>& w) {
+            for (size_t k = 0; k < w.size(); ++k) std::memcpy(&m[at + 4 * k], &w[k], 4);
+        };
+        const std::vector<u32> f = {0xA9BF7BFDu, 0x910003FDu, 0xB0001E28u, 0xF9400508u, 0x94001234u, 0x34000060u,
+                                    0x52800020u, 0xA8C17BFDu, 0xD65F03C0u, 0xD503201Fu, 0xD503201Fu, 0xD503201Fu,
+                                    0xA9BF7BFDu, 0x910003FDu, 0x2A0003E1u, 0xD65F03C0u};
+        std::vector<u8> old_mem(0x4000, 0), new_mem(0x4000, 0);
+        put(old_mem, 0x1000, f);
+        std::vector<u8> b, m;
+        HCHECK(hook::signatureAt(old_mem, 0x1000, 0, 0x4000, b, m) && b.size() == 64 && m.size() == 64);
+        HCHECK(m[8] == 0x1F && m[11] == 0x9F && m[13] == 0x03 && m[14] == 0xC0 && m[19] == 0xFC && m[0] == 0xFF);
+        std::vector<u32> g = f;
+        g[2] = 0xF0001F48u;   // adrp x8 to another page
+        g[3] = 0xF9401108u;   // ldr x8, [x8, #0x20]
+        g[4] = 0x94000777u;   // bl elsewhere
+        put(new_mem, 0x2400, g);
+        hook::Info info;
+        hook::Info::Sig s;
+        s.address = 0x1000;
+        s.bytes = b;
+        s.mask = m;
+        s.identity = "Game.Ach.Unlock(id)";
+        info.sigs.push_back(s);
+        std::vector<hook::Retarget> rt = hook::retargetImage(new_mem, 0, 0x4000, info);
+        HCHECK(rt.size() == 1 && rt[0].status == "moved" && rt[0].matches == 1 && rt[0].found[0] == 0x2400);
+        HCHECK(hook::retargetLine(rt[0]).find("moved 0x1000 -> 0x2400") == 0);
+        rt = hook::retargetImage(old_mem, 0, 0x4000, info);
+        HCHECK(rt.size() == 1 && rt[0].status == "same");
+        put(new_mem, 0x3000, f);   // a twin
+        rt = hook::retargetImage(new_mem, 0, 0x4000, info);
+        HCHECK(rt[0].status == "ambiguous" && rt[0].matches == 2 && rt[0].found.size() == 2);
+        HCHECK(hook::retargetLine(rt[0]).find("not guessed") != std::string::npos);
+        g[6] = 0x52800040u;   // mov w0, #2: the body changed
+        std::vector<u8> changed(0x4000, 0);
+        put(changed, 0x2400, g);
+        rt = hook::retargetImage(changed, 0, 0x4000, info);
+        HCHECK(rt[0].status == "missing" && rt[0].matches == 0);
+        rt = hook::retargetImage(changed, 0, 0x2000, info);   // .text ends before it
+        HCHECK(rt[0].status == "missing");
+    }
+    // The resync cave counts the calls it starts (state + 8) and sets running before the call (0.16.7).
+    {
+        const std::vector<u32> rc = hook::resyncCave(0x2000, 0x2B0A020, 0x5000, {0xAA1F03E0u}, 0xA9BF7BFDu, 0x1004);
+        const auto bl = std::find_if(rc.begin(), rc.end(), [](u32 w) { return (w & 0xFC000000u) == 0x94000000u; });
+        HCHECK(bl != rc.end() && bl - rc.begin() >= 6);
+        HCHECK(bl[-6] == 0xB940092Au && bl[-5] == 0x1100054Au && bl[-4] == 0xB900092Au);   // calls started += 1
+        HCHECK(bl[-3] == 0x5280002Au && bl[-2] == 0xB900052Au && bl[-1] == 0xAA1F03E0u);   // running = 1; the moves
     }
 
     HCHECK(!hook::pcRelative(0xA9BD7BFD));   // stp x29, x30, [sp, #-48]!
@@ -199,9 +276,14 @@ int runHookTests() {
         // With status words (0.16.5): attempts counted first, each svc's result stored right after it.
         const std::vector<u32> st = hook::reportCode(0x266A4D0, "A5700DCF22A5234A", 0x3CA3490);
         HCHECK(st.size() * 4 == hook::kReportSize);
-        HCHECK(st[2] == 0xB000B1CBu && st[3] == 0xB944916Cu && st[4] == 0x1100058Cu && st[5] == 0xB904916Cu);
+        // 0.16.7: the latch (4th word) first; set, the routine goes straight to out.
+        HCHECK(st[2] == 0xB000B1CBu && st[3] == 0xB9449D6Cu && (st[4] & 0xFF00001Fu) == 0x3500000Cu);   // ldr w12, [#0x49C]; cbnz w12
+        HCHECK(st[4 + ((st[4] >> 5) & 0x7FFFF)] == 0xF9400BE8u);                                         // ... to out: ldr x8
+        HCHECK(st[5] == 0xB944916Cu && st[6] == 0x1100058Cu && st[7] == 0xB904916Cu);
         const auto svc1f = std::find(st.begin(), st.end(), 0xD40003E1u), svc21 = std::find(st.begin(), st.end(), 0xD4000421u);
         HCHECK(svc1f != st.end() && svc1f[1] == 0xB000B1CBu && svc1f[2] == 0xB9049560u);   // adrp x11; str w0, [x11, #0x494]
+        HCHECK(svc1f[3] == 0x5281002Cu && svc1f[4] == 0x72A0002Cu && svc1f[5] == 0x6B0C001Fu);   // w12 = 0x10801; cmp w0, w12
+        HCHECK(svc1f[6] == 0x54000041u && svc1f[7] == 0xB9049D60u);                        // b.ne +2; str w0, [x11, #0x49C]
         HCHECK(svc21 != st.end() && svc21[1] == 0xB000B1CBu && svc21[2] == 0xB9049960u);   // str w0, [x11, #0x498]
         // Plain cave + tst before the orr + 5 after the strb; the bounds check skips them all.
         const std::vector<u32> plain = hook::caveCode(0x266A590, 0x3CA3480, 0x3CA3484, 1, 40, 0xD10083FF, 0x364624);
