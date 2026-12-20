@@ -5,6 +5,7 @@
 #include "nso.h"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 #include <unordered_set>
@@ -4324,6 +4325,581 @@ bool queryName(const std::string& name) {
     return contains(l, "isunlocked") || contains(l, "isachiev") || contains(l, "unlocked");
 }
 
+// Sony NP Trophy ports (PS3 / Vita / PS4 / PS5 code built for Switch, usually stripped): see sonyTrophy below.
+namespace {
+
+u64 sPage(u64 at, u32 w) {   // adrp's page
+    s64 imm = static_cast<s64>(((w >> 29) & 3) | (((w >> 5) & 0x7FFFF) << 2));
+    if (imm & (1 << 20)) imm -= 1 << 21;
+    return (at & ~0xFFFull) + static_cast<u64>(imm << 12);
+}
+bool sBl(u32 w) { return (w & 0xFC000000u) == 0x94000000u; }
+bool sB(u32 w) { return (w & 0xFC000000u) == 0x14000000u; }
+bool sRet(u32 w) { return (w & 0xFFFFFC1Fu) == 0xD65F0000u; }
+bool sBr(u32 w) { return (w & 0xFE1F0000u) == 0xD61F0000u; }   // br / blr / ret
+bool sStack(u32 base) { return base == 31 || base == 29; }
+
+// Whether an instruction writes general register `reg` (data processing and loads; stores and branches don't,
+// bl writes x30). Approximate: SIMD loads count as writing their register number.
+bool sWrites(u32 w, u32 reg) {
+    if ((w & 0x3B000000u) == 0x18000000u) return (w & 31) == reg;                     // ldr (literal)
+    if ((w & 0x0A000000u) == 0x08000000u) {                                          // loads and stores
+        if ((w & 0x3A000000u) == 0x28000000u) return ((w >> 22) & 1) && ((w & 31) == reg || ((w >> 10) & 31) == reg);
+        return ((w >> 22) & 3) != 0 && (w & 31) == reg;                             // opc 00: a store
+    }
+    if ((w & 0x1C000000u) == 0x14000000u) return sBl(w) && reg == 30;                // branches, system
+    return (w & 31) == reg;
+}
+
+bool sTestsW0(u32 y) {   // cbz / cbnz / tbz / tbnz / cmp on w0 or x0
+    return (y & 0x7E00001Fu) == 0x34000000u || (y & 0x7E00001Fu) == 0x36000000u || (y & 0x7F0003FFu) == 0x7100001Fu ||
+           ((y & 0x7F2003FFu) == 0x6B00001Fu);
+}
+
+// "troph" starting a word: trophy.c, psn_trophy, netTrophy (camelCase), TROPHY_TASK; not atrophy, apostrophe,
+// catastrophe (a lowercase letter before it).
+bool trophyWordAt(const std::string& s) {
+    const std::string l = lower(s);
+    for (size_t p = l.find("troph"); p != std::string::npos; p = l.find("troph", p + 1)) {
+        if (p == 0) return true;
+        const char c = s[p - 1];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) return true;
+        if (c >= 'a' && c <= 'z' && s[p] == 'T') return true;
+    }
+    return false;
+}
+
+// A source file path (__FILE__ in asserts, allocators, logs) with a component named for trophies.
+bool trophySourcePath(const std::string& s) {
+    if (s.size() < 5 || s.size() > 260) return false;
+    const size_t slash = s.find_last_of("/\\"), dot = s.rfind('.');
+    if (slash == std::string::npos || dot == std::string::npos || dot < slash) return false;
+    const std::string ext = lower(s.substr(dot + 1));
+    if (ext != "c" && ext != "cc" && ext != "cpp" && ext != "cxx" && ext != "h" && ext != "hpp") return false;
+    for (size_t from = 0; from <= dot;) {
+        size_t to = s.find_first_of("/\\", from);
+        if (to == std::string::npos || to > dot) to = dot;
+        if (to > from && trophyWordAt(s.substr(from, to - from))) return true;
+        from = to + 1;
+    }
+    return false;
+}
+
+// The Sony NP Trophy API a string names (sceNpTrophyUnlockTrophy, sceNpTrophy2Init...), whole word, else "".
+std::string sonyApi(const std::string& s) {
+    const size_t p = lower(s).find("scenptrophy");
+    if (p == std::string::npos || (p > 0 && identChar(s[p - 1]))) return std::string();
+    size_t e = p;
+    while (e < s.size() && identChar(s[e])) ++e;
+    return s.substr(p, e - p);
+}
+
+// 'u' unlocks (sceNpTrophyUnlockTrophy, sceNpTrophy2UnlockTrophy), 'q' asks (Get / Is / Has / Check / Query...),
+// 's' sets up or tears down (Init, Create/Register/Destroy Context or Handle, Term, Abort...).
+char sonyApiRole(const std::string& api) {
+    std::string rest = lower(api.substr(std::min<size_t>(11, api.size())));
+    if (!rest.empty() && rest[0] == '2') rest.erase(0, 1);
+    if (rest.rfind("unlock", 0) == 0) return 'u';
+    for (const char* q : {"get", "is", "has", "check", "query", "show"}) {
+        if (rest.rfind(q, 0) == 0) return 'q';
+    }
+    return 's';
+}
+
+struct SonyPick {
+    Target t;
+    int rank = 0;
+    s64 lo = -1, hi = -1;   // trophy ids the callers pass (constants, a range check); -1: not seen
+    std::string how;        // where the ids were seen
+};
+
+} // namespace
+
+// Ports from PS3 / Vita / PS4 / PS5 keep their trophy module (a queue, a state machine, an "UNLOCK" thread) over
+// Switch stubs of Sony's NP Trophy API: sceNpTrophyUnlockTrophy(ctx x0, handle x1, trophy id w2, int* platinum x3).
+// Stripped builds have no symbols; what survives is the API's names in the stubs' log lines, the module's source
+// path (__FILE__ in its allocations and asserts) and its thread names. From those seeds:
+//  - a named unlock stub that live code calls with an id in w2 (rank 3);
+//  - in the module (functions naming the source path or calling the API stubs, and the thread / task entries they
+//    pass as code pointers): an unnamed call (ctx, handle, w2, &out) to a stub that returns 0, with `out` a stack
+//    slot set to -1 (by the caller or the stub): the unlock stub whose log line was stripped (rank 2);
+//  - the main thread's entry into the module: a function the game calls that stores its integer argument in a
+//    heap node whose field the module reads back (the unlock queue). It runs even when the worker thread or task is
+//    missing, so it is preferred (rank 4).
+// API names that ask (Get/Is/Has...) or set up (Init/Create/Register/Destroy...) only locate the module.
+static std::vector<SonyPick> sonyTrophy(const Image& img, const Xrefs& xr, Result& r,
+                                        const std::function<bool(u64, const std::string&)>& usable) {
+    std::vector<SonyPick> out;
+    const u64 text_end = img.text_off + img.text_size, ro_end = img.ro_off + img.ro_size;
+    struct Seed {
+        u64 at;
+        std::string text, api;
+        char kind;   // 'a' API name, 'p' source path, 's' supporting (thread / proc names): never enough alone
+        size_t refs = 0;
+    };
+    std::vector<Seed> seeds;
+    std::unordered_map<u64, size_t> seed_at;
+    for (u64 a = img.ro_off; a < ro_end; ++a) {
+        if ((a > img.ro_off && img.mem[a - 1] != 0) || !img.mem[a]) continue;
+        size_t n = 0;
+        while (a + n < ro_end && n < 300 && img.mem[a + n]) ++n;
+        const u64 next = a + n;
+        if (n < 6 || n >= 300) {
+            a = next;
+            continue;
+        }
+        const std::string s(reinterpret_cast<const char*>(&img.mem[a]), n);
+        bool printable = true, ident = true;
+        for (char ch : s) {
+            printable = printable && ch >= ' ' && ch <= '~';
+            ident = ident && identChar(ch);
+        }
+        const std::string l = printable ? lower(s) : std::string();
+        Seed sd{a, s, std::string(), 0};
+        if (!printable) {
+        } else if (!(sd.api = sonyApi(s)).empty()) {
+            sd.kind = 'a';
+        } else if (trophySourcePath(s)) {
+            sd.kind = 'p';
+        } else if ((contains(l, "unlock") && contains(l, "thread")) ||
+                   (ident && trophyWordAt(s) &&
+                    (contains(l, "proc") || contains(l, "thread") || contains(l, "task") || contains(l, "worker") || contains(l, "queue")))) {
+            sd.kind = 's';
+        }
+        if (sd.kind) {
+            seed_at[a] = seeds.size();
+            seeds.push_back(sd);
+        }
+        a = next;
+    }
+    if (!std::any_of(seeds.begin(), seeds.end(), [](const Seed& s) { return s.kind != 's'; })) return out;
+
+    // Code index, only for games with seeds: function starts (bl targets, pointers, code addresses made by adrp + add,
+    // after padding or with a frame right after a return), code pointers, and the seeds' references (adrp + add up
+    // to 7 instructions apart, adr, or a pointer slot loaded by adrp + ldr).
+    std::vector<u64> starts, weak;   // weak: a frame right after a return, maybe the same function's slow path
+    std::multimap<u64, u64> code_ptr;              // code address -> where it is made
+    std::vector<std::pair<size_t, u64>> seed_refs;   // (seed, site)
+    std::unordered_map<u64, size_t> slot_seed;       // pointer slot -> seed
+    std::unordered_map<u64, u64> rel(img.relative.begin(), img.relative.end());
+    for (const auto& x : img.relative) {
+        auto it = seed_at.find(x.second);
+        if (it != seed_at.end()) slot_seed.emplace(x.first, it->second);
+        if (x.second >= img.text_off && x.second < text_end) starts.push_back(x.second);
+    }
+    for (u64 a = img.text_off; a + 4 <= text_end; a += 4) {
+        const u32 w = img.rd32(a);
+        if (sBl(w)) {
+            const u64 t = a + static_cast<u64>(branchOffset(w));
+            if (t >= img.text_off && t < text_end) starts.push_back(t);
+            continue;
+        }
+        if (sRet(w) || sB(w)) {
+            u64 b = a + 4;
+            while (b + 4 <= text_end && b < a + 64 && (img.rd32(b) == 0 || img.rd32(b) == 0xD503201Fu)) b += 4;
+            const u32 y = img.rd32(b);
+            const bool frame = (y & 0xFFC07FFFu) == 0xA9807BFDu || (y & 0xFF0003FFu) == 0xD10003FFu;
+            if (b + 4 <= text_end && y && b > a + 4) starts.push_back(b);
+            else if (b + 4 <= text_end && sRet(w) && frame) weak.push_back(b);   // or a shrink-wrapped prologue
+            continue;
+        }
+        if ((w & 0x9F000000u) == 0x10000000u) {   // adr
+            const u64 t = static_cast<u64>(static_cast<s64>(a) + signExtend(((w >> 29) & 3) | (((w >> 5) & 0x7FFFF) << 2), 21));
+            auto it = seed_at.find(t);
+            if (it != seed_at.end()) seed_refs.emplace_back(it->second, a);
+            continue;
+        }
+        if ((w & 0x9F000000u) != 0x90000000u) continue;
+        const u32 rd = w & 31;
+        const u64 page = sPage(a, w);
+        for (u64 b = a + 4; b < a + 32 && b + 4 <= text_end; b += 4) {
+            const u32 x = img.rd32(b);
+            if (((x >> 5) & 31) == rd && (x & 0xFFC00000u) == 0x91000000u) {   // add xD, xRD, #lo12
+                const u64 t = page + ((x >> 10) & 0xFFF);
+                auto it = seed_at.find(t);
+                if (it != seed_at.end()) seed_refs.emplace_back(it->second, a);
+                else if (t >= img.text_off && t < text_end && !(t & 3)) code_ptr.emplace(t, a);
+                break;
+            }
+            if (((x >> 5) & 31) == rd && (x & 0xFFC00000u) == 0xF9400000u) {   // ldr xD, [xRD, #lo12]: a pointer slot
+                auto it = slot_seed.find(page + ((x >> 10) & 0xFFF) * 8);
+                if (it != slot_seed.end()) seed_refs.emplace_back(it->second, a);
+                break;
+            }
+            if (sWrites(x, rd) || sB(x) || sBr(x)) break;
+        }
+    }
+    for (const auto& c : code_ptr) starts.push_back(c.first);
+    std::sort(starts.begin(), starts.end());
+    starts.erase(std::unique(starts.begin(), starts.end()), starts.end());
+    const std::vector<u64> strong = starts;
+    starts.insert(starts.end(), weak.begin(), weak.end());
+    std::sort(starts.begin(), starts.end());
+    starts.erase(std::unique(starts.begin(), starts.end()), starts.end());
+    auto ownerOf = [&](u64 site) {
+        auto it = std::upper_bound(starts.begin(), starts.end(), site);
+        return it == starts.begin() ? img.text_off : *std::prev(it);
+    };
+    auto strongOwner = [&](u64 site) {
+        auto it = std::upper_bound(strong.begin(), strong.end(), site);
+        return it == strong.begin() ? img.text_off : *std::prev(it);
+    };
+    auto endOf = [&](u64 f) {
+        auto it = std::upper_bound(starts.begin(), starts.end(), f);
+        return std::min<u64>(it == starts.end() ? text_end : *it, std::min<u64>(f + 0x4000, text_end));
+    };
+    // Reached: called or pointed to, or made as a code pointer (a thread / task entry) by a function that is.
+    std::function<bool(u64, int)> live = [&](u64 f, int depth) -> bool {
+        if (!xr.sites(f).empty() || xr.pointed(f)) return true;
+        if (depth > 4) return false;
+        auto range = code_ptr.equal_range(f);
+        for (auto it = range.first; it != range.second; ++it) {
+            const u64 o = ownerOf(it->second);
+            if (o != f && live(o, depth + 1)) return true;
+        }
+        return false;
+    };
+    for (const auto& sr : seed_refs) ++seeds[sr.first].refs;
+    size_t primary = 0;
+    for (const auto& s : seeds) {
+        primary += s.kind != 's' && s.refs;
+        r.log.push_back("  seed \"" + (s.text.size() > 72 ? s.text.substr(0, 69) + "..." : s.text) + "\" (" +
+                        (s.kind == 'a' ? "Sony trophy API " + s.api + (sonyApiRole(s.api) == 'u' ? ", unlock" : ", not an unlock")
+                         : s.kind == 'p' ? std::string("trophy source file") : std::string("supporting only")) +
+                        ") at main+" + hexOf(s.at) + ": " + std::to_string(s.refs) + " code ref(s)");
+    }
+    r.log.push_back("Sony NP Trophy: " + std::to_string(seeds.size()) + " seed(s) in .rodata, " + std::to_string(primary) +
+                    " API / source path seed(s) used by code");
+    if (!primary) return out;
+
+    // API stubs: a small function that names exactly one API (its "not implemented" log line), or the call right
+    // before a failure message that names the API (its result tested in between); {name, function} tables too.
+    std::map<u64, std::string> stub_api, stub_how;
+    std::set<u64> module;
+    std::map<u64, std::string> member_how;
+    std::map<u64, std::set<std::string>> fn_apis;
+    for (const auto& sr : seed_refs) {
+        if (seeds[sr.first].kind == 'a') fn_apis[ownerOf(sr.second)].insert(seeds[sr.first].api);
+    }
+    for (const auto& x : slot_seed) {
+        auto h = rel.find(x.first + 8);
+        if (seeds[x.second].kind == 'a' && h != rel.end() && h->second >= img.text_off && h->second < text_end) {
+            stub_api.emplace(h->second, seeds[x.second].api);
+            stub_how.emplace(h->second, "beside its name in a table at main+" + hexOf(x.first));
+        }
+    }
+    for (const auto& sr : seed_refs) {
+        const Seed& s = seeds[sr.first];
+        if (s.kind != 'a') continue;
+        const u64 f = ownerOf(sr.second);
+        if (fn_apis[f].size() == 1 && endOf(f) - f <= 32 * 4) {
+            stub_api.emplace(f, s.api);
+            stub_how.emplace(f, "logs its own name");
+            continue;
+        }
+        module.insert(f);
+        member_how.emplace(f, "names " + s.api);
+        for (u64 c = sr.second; c >= f + 4 && c + 40 > sr.second; c -= 4) {
+            const u32 w = img.rd32(c - 4);
+            if (!sBl(w)) continue;
+            bool tested = false;
+            for (u64 d = c; d < sr.second; d += 4) tested = tested || sTestsW0(img.rd32(d));
+            if (tested) {
+                const u64 callee = c - 4 + static_cast<u64>(branchOffset(w));
+                stub_api.emplace(callee, s.api);
+                stub_how.emplace(callee, "called before its failure message in main+" + hexOf(f));
+            }
+            break;
+        }
+    }
+    for (const auto& st : stub_api) {
+        for (u64 site : xr.sites(st.first)) {
+            const u64 o = ownerOf(site);
+            if (!stub_api.count(o) && module.insert(o).second) member_how.emplace(o, "calls " + st.second);
+        }
+        r.log.push_back("  " + st.second + ": stub main+" + hexOf(st.first) + " (" + stub_how[st.first] + "), " +
+                        std::to_string(xr.sites(st.first).size()) + " call(s)");
+    }
+    for (const auto& sr : seed_refs) {
+        const u64 o = ownerOf(sr.second);
+        if (seeds[sr.first].kind == 'p' && !stub_api.count(o) && module.insert(o).second) member_how.emplace(o, "names the source file");
+    }
+    for (const auto& sr : seed_refs) {
+        const u64 o = ownerOf(sr.second);
+        if (seeds[sr.first].kind == 's' && !module.empty() && !stub_api.count(o) && module.insert(o).second)
+            member_how.emplace(o, "names \"" + seeds[sr.first].text + "\"");
+    }
+    for (int round = 0; round < 2; ++round) {   // thread / task entries the module passes as code pointers
+        std::vector<std::pair<u64, u64>> add;
+        for (const auto& c : code_ptr) {
+            if (module.count(ownerOf(c.second)) && !module.count(c.first) && !stub_api.count(c.first)) add.emplace_back(c.first, c.second);
+        }
+        for (const auto& a : add) {
+            if (module.insert(a.first).second) member_how.emplace(a.first, "entry passed as a code pointer by main+" + hexOf(ownerOf(a.second)));
+        }
+    }
+    std::string list;
+    for (u64 f : module) {
+        list += (list.empty() ? "" : "; ") + std::string("main+") + hexOf(f) + " " + member_how[f] + (live(f, 0) ? "" : ", never reached");
+    }
+    r.log.push_back("Sony trophy module: " + std::to_string(module.size()) + " function(s): " + list);
+
+    // An id the trophy calls pass: constants right before a call, and a range check at the start of the caller
+    // (sub wT, wR, #k; cmp wT, #n; b.hi), for the register `reg`.
+    auto idRange = [&](u64 f, u32 reg, SonyPick& p) {
+        for (u64 site : xr.sites(f)) {
+            // The call itself, and the branches straight to it (a dispatcher's cases: mov w0, #id; b <the call>).
+            std::vector<u64> from = xr.sites(site);
+            from.push_back(site);
+            for (u64 c0 : from)
+            for (u64 c = c0; c >= c0 - 32 && c > img.text_off;) {
+                c -= 4;
+                const u32 w = img.rd32(c);
+                if (sBl(w) || sB(w) || sBr(w)) break;
+                if (!sWrites(w, reg)) continue;
+                if ((w & 0x7FE00000u) == 0x52800000u) {   // movz wR / xR, #imm (hw 0)
+                    const s64 v = (w >> 5) & 0xFFFF;
+                    p.lo = p.lo < 0 ? v : std::min(p.lo, v);
+                    p.hi = std::max(p.hi, v);
+                    if (p.how.find("constants") == std::string::npos) p.how += std::string(p.how.empty() ? "" : ", ") + "constants at its calls";
+                }
+                break;
+            }
+            const u64 d = strongOwner(site);
+            bool alias[32] = {};
+            alias[reg] = true;
+            s64 k = 0;
+            for (u64 c = d; c < d + 64 && c < site; c += 4) {
+                const u32 w = img.rd32(c);
+                const u32 rd = w & 31, rn = (w >> 5) & 31;
+                if ((w & 0xFFC00000u) == 0x51000000u && alias[rn]) {   // sub wT, wR, #k
+                    k = (w >> 10) & 0xFFF;
+                    alias[rd] = true;
+                    continue;
+                }
+                if ((w & 0xFFE0FFE0u) == 0x2A0003E0u && alias[(w >> 16) & 31]) {   // mov wT, wR
+                    alias[rd] = true;
+                    continue;
+                }
+                if ((w & 0xFFC0001Fu) == 0x7100001Fu && alias[rn]) {   // cmp wT, #n, then b.hi / b.hs within 3
+                    const s64 n = (w >> 10) & 0xFFF;
+                    for (u64 b = c + 4; b < c + 16; b += 4) {
+                        const u32 y = img.rd32(b);
+                        if ((y & 0xFF000010u) != 0x54000000u) continue;
+                        const u32 cond = y & 15;
+                        // hi / hs skip out of range, ls / lo go to the in-range path; unsigned, so >= k too
+                        const s64 top = cond == 8 || cond == 9 ? k + n : cond == 2 || cond == 3 ? k + n - 1 : -1;
+                        if (top >= 0) {
+                            p.lo = p.lo < 0 ? k : std::min(p.lo, k);
+                            p.hi = std::max(p.hi, top);
+                            p.how += std::string(p.how.empty() ? "" : ", ") + "range check " + std::to_string(k) + ".." +
+                                     std::to_string(top) + " in main+" + hexOf(d);
+                        }
+                        break;
+                    }
+                    break;
+                }
+                if (sBl(w)) break;
+            }
+        }
+    };
+    auto addPick = [&](u64 f, u32 reg, const std::string& method, int rank, const std::string& why) {
+        SonyPick p;
+        p.t.address = f;
+        p.t.arg_register = reg;
+        p.t.first_instruction = img.rd32(f);
+        p.t.method = method + "(number)";
+        p.rank = rank;
+        idRange(f, reg, p);
+        r.log.push_back("  candidate " + method + " at " + hexOf(f) + " (number id in w" + std::to_string(reg) + ", " + why +
+                        (p.hi >= 0 ? "; ids " + std::to_string(p.lo) + ".." + std::to_string(p.hi) + " from " + p.how : "") + ")");
+        out.push_back(p);
+    };
+    // A stub: returns 0 within 8 instructions, calls and loads nothing PC-relative; x3: stores to [x3]; minus:
+    // stores -1 there.
+    auto stubBody = [&](u64 c, bool& x3, bool& minus) {
+        x3 = minus = false;
+        bool zero = false;
+        s32 m1 = -1;
+        for (int k = 0; k < 8 && c + 4 * k + 4 <= text_end; ++k) {
+            const u32 w = img.rd32(c + 4u * k);
+            if (sRet(w)) return zero;
+            if (sBl(w) || sB(w) || sBr(w) || (w & 0x1F000000u) == 0x10000000u) return false;
+            if (w == 0x2A1F03E0u || w == 0x52800000u || w == 0xAA1F03E0u || w == 0xD2800000u) zero = true;
+            else if (sWrites(w, 0)) zero = false;
+            if ((w & 0xFFFFFFE0u) == 0x12800000u) m1 = static_cast<s32>(w & 31);   // movn wK, #0: -1
+            if ((w & 0xBFC003E0u) == 0xB9000060u) {                               // str w / x, [x3, #imm]
+                x3 = true;
+                minus = minus || static_cast<s32>(w & 31) == m1;
+            }
+        }
+        return false;
+    };
+    // A call with an id in w2 and x3 = a stack slot (sp / x29 + imm); minus: the caller set that slot to -1.
+    auto argShape = [&](u64 fn, u64 site, bool& w2, bool& x3, bool& minus) {
+        w2 = x3 = minus = false;
+        u32 base = 0, off = 0;
+        for (u64 c = site >= 32 ? site - 32 : 0; c < site; c += 4) {
+            const u32 w = img.rd32(c);
+            if (sBl(w)) {
+                w2 = x3 = false;
+                continue;
+            }
+            if ((w & 0xFFC0001Fu) == 0x91000003u && sStack((w >> 5) & 31)) {
+                x3 = true;
+                base = (w >> 5) & 31;
+                off = (w >> 10) & 0xFFF;
+            } else if (sWrites(w, 3)) {
+                x3 = false;
+            }
+            if (sWrites(w, 2)) w2 = true;
+        }
+        if (!x3) return;
+        s32 m1 = -1;
+        for (u64 c = fn; c < site; c += 4) {
+            const u32 w = img.rd32(c);
+            if ((w & 0xFFFFFFE0u) == 0x12800000u) m1 = static_cast<s32>(w & 31);
+            if ((w & 0xFFC00000u) == 0xB9000000u && static_cast<s32>(w & 31) == m1 && ((w >> 5) & 31) == base && ((w >> 10) & 0xFFF) * 4 == off)
+                minus = true;
+        }
+    };
+
+    // 1. Named unlock stubs (and the other API stubs, logged as seeds only).
+    for (const auto& st : stub_api) {
+        const u64 f = st.first;
+        const std::string what = st.second + " stub at main+" + hexOf(f);
+        const char role = sonyApiRole(st.second);
+        if (role != 'u') {
+            r.log.push_back("  left out " + what + ": " + (role == 'q' ? "a query" : "setup or teardown") +
+                            " API, only a seed to find the trophy module");
+            continue;
+        }
+        size_t live_callers = 0;
+        bool w2 = false, x3 = false, minus = false;
+        for (u64 site : xr.sites(f)) {
+            const u64 o = ownerOf(site);
+            if (o == f || !live(o, 0)) continue;
+            ++live_callers;
+            bool a, b, c;
+            argShape(o, site, a, b, c);
+            w2 = w2 || a;
+            x3 = x3 || b;
+        }
+        if (!live_callers && !xr.pointed(f)) {
+            r.log.push_back("  left out " + what + ": " +
+                            (xr.sites(f).empty() ? "disabled on Switch (nothing calls it)" : "called only from code nothing reaches"));
+            continue;
+        }
+        bool body_x3 = false;
+        stubBody(f, body_x3, minus);
+        if (!w2 && !body_x3) {
+            r.log.push_back("  left out " + what + ": no trophy id in w2 at its calls (Sony's order: ctx x0, handle x1, id w2, "
+                            "platinum x3)");
+            continue;
+        }
+        if (!usable(f, what)) continue;
+        addPick(f, 2, st.second, 3, std::string("named stub, ") + std::to_string(live_callers) + " live call(s)" +
+                                        (body_x3 ? ", writes the platinum flag at x3" : ", callers set w2"));
+    }
+    // 2. Unnamed unlock calls in the module: (ctx, handle, w2, &out) to a stub that returns 0, out = -1.
+    std::set<u64> seen, workers;
+    for (u64 wf : module) {
+        for (u64 s = wf; s + 4 <= endOf(wf); s += 4) {
+            const u32 w = img.rd32(s);
+            if (!sBl(w)) continue;
+            const u64 c = s + static_cast<u64>(branchOffset(w));
+            if (stub_api.count(c) || module.count(c) || !seen.insert(c).second) continue;
+            bool w2, x3, minus;
+            argShape(wf, s, w2, x3, minus);
+            bool sx3, sminus;
+            if (!w2 || !x3 || !stubBody(c, sx3, sminus) || !(minus || sminus)) continue;
+            const std::string what = "sceNpTrophyUnlockTrophy-shaped stub sub_" + hexOf(c).substr(2);
+            bool only = true;
+            for (u64 site : xr.sites(c)) only = only && module.count(ownerOf(site));
+            if (!only) {
+                r.log.push_back("  left out " + what + ": also called outside the trophy module (a shared stub)");
+                continue;
+            }
+            if (!live(wf, 0)) {
+                r.log.push_back("  left out " + what + ": its caller main+" + hexOf(wf) + " is never reached");
+                continue;
+            }
+            if (!usable(c, what)) continue;
+            workers.insert(wf);
+            addPick(c, 2, what, 2, "called by main+" + hexOf(wf) + " with x3 = a stack slot set to -1, returns 0");
+        }
+    }
+    // 3. The main thread's entry: stores its integer argument in a heap node's field the module reads back.
+    std::set<u32> read_back;   // 32-bit fields the module loads (not from the stack)
+    for (u64 f : module) {
+        for (u64 c = f; c + 4 <= endOf(f); c += 4) {
+            const u32 w = img.rd32(c);
+            if ((w & 0xFFC00000u) == 0xB9400000u && !sStack((w >> 5) & 31)) read_back.insert(((w >> 10) & 0xFFF) * 4);
+        }
+    }
+    for (u64 e : module) {
+        if (workers.count(e) || std::any_of(out.begin(), out.end(), [&](const SonyPick& p) { return p.t.address == e; })) continue;
+        s32 src[32];
+        for (u32 k = 0; k < 32; ++k) src[k] = k <= 3 ? static_cast<s32>(k) : -1;
+        s32 param = -1;
+        u32 field = 0;
+        bool node[32] = {};   // holds a pointer a call just returned (the allocator's new node)
+        std::map<u32, s32> spilled;   // stack slot (sp / x29 + offset) -> parameter, across calls
+        for (u64 c = e; c < e + 48 * 4 && c + 4 <= endOf(e); c += 4) {
+            const u32 w = img.rd32(c);
+            if (sRet(w)) break;
+            if ((w & 0xFFC00000u) == 0xB9000000u && sStack((w >> 5) & 31)) {   // str wS, [sp, #off]: a spill
+                spilled[((w >> 5) & 31) * 0x10000u + ((w >> 10) & 0xFFF)] = src[w & 31];
+                continue;
+            }
+            if ((w & 0xFFC00000u) == 0xB9400000u && sStack((w >> 5) & 31)) {   // ldr wD, [sp, #off]: its reload
+                auto it = spilled.find(((w >> 5) & 31) * 0x10000u + ((w >> 10) & 0xFFF));
+                src[w & 31] = it == spilled.end() ? -1 : it->second;
+                node[w & 31] = false;
+                continue;
+            }
+            if ((w & 0xFFC00000u) == 0xB9000000u && src[w & 31] >= 0 && node[(w >> 5) & 31] &&
+                read_back.count(((w >> 10) & 0xFFF) * 4)) {   // str wS, [node, #off]
+                param = src[w & 31];
+                field = ((w >> 10) & 0xFFF) * 4;
+                break;
+            }
+            if ((w & 0xFFE0FFE0u) == 0x2A0003E0u) {   // mov wS, wK
+                src[w & 31] = src[(w >> 16) & 31];
+                node[w & 31] = false;
+                continue;
+            }
+            if ((w & 0xFFE0FFE0u) == 0xAA0003E0u) {   // mov xD, xS
+                node[w & 31] = node[(w >> 16) & 31];
+                src[w & 31] = -1;
+                continue;
+            }
+            if (sBl(w)) {
+                for (u32 k = 0; k <= 18; ++k) src[k] = -1, node[k] = false;
+                node[0] = true;
+                continue;
+            }
+            for (u32 k = 0; k < 31; ++k) {
+                if (sWrites(w, k)) src[k] = -1, node[k] = false;
+            }
+        }
+        if (param < 0) continue;
+        size_t outside = 0, total = xr.sites(e).size();
+        for (u64 site : xr.sites(e)) outside += !module.count(ownerOf(site));
+        const std::string what = "trophy unlock queue sub_" + hexOf(e).substr(2);
+        if (!outside) {
+            r.log.push_back("  left out " + what + ": only the trophy module calls it");
+            continue;
+        }
+        if (!usable(e, what)) continue;
+        addPick(e, static_cast<u32>(param), what, 4,
+                "stores w" + std::to_string(param) + " at +" + hexOf(field) + " of a new node the module reads back, " +
+                    std::to_string(outside) + " of " + std::to_string(total) + " call(s) from the game");
+    }
+    std::stable_sort(out.begin(), out.end(), [](const SonyPick& a, const SonyPick& b) { return a.rank > b.rank; });
+    return out;
+}
+
 Result makeNative(const std::string& main_nso, const std::vector<std::string>& string_ids) {
     Result r;
     r.engine = "native";
@@ -4924,9 +5500,44 @@ Result makeNative(const std::string& main_nso, const std::vector<std::string>& s
             }
         }
     }
+    // 5. Sony NP Trophy ports (PS3 / Vita / PS4 / PS5), stripped: see sonyTrophy. One target, the best ranked; the
+    //    others are logged as fallbacks. Ids are Sony's trophy ids: 0 is the Platinum, which the system awards
+    //    itself, so a game passes 1..N; the bits keep that numbering so bit k is the list's trophy k.
+    s64 sony_slots = -1;
+    if (picks.empty()) {
+        const std::vector<SonyPick> sony = sonyTrophy(img, xr, r, usable);
+        if (!sony.empty()) {
+            const SonyPick& b = sony[0];
+            for (size_t k = 1; k < sony.size(); ++k) {
+                r.log.push_back("  fallback (not hooked) " + sony[k].t.method + " at main+" + hexOf(sony[k].t.address) + " (w" +
+                                std::to_string(sony[k].t.arg_register) + ")");
+            }
+            Pick p;
+            p.kind = 'i';
+            p.t = b.t;
+            p.rank = b.rank;
+            p.max_value = b.hi;
+            picks.push_back(p);
+            const s64 listed = static_cast<s64>(string_ids.size());
+            s64 slots = b.hi >= 0 ? b.hi + 1 : -1;
+            if (listed > 0) slots = std::max(slots, listed + 1);   // the list's trophies 1..N, and the Platinum at 0
+            if (slots <= 0) slots = 64;
+            sony_slots = std::min<s64>(slots, 1024);
+            r.log.push_back("Sony trophy id in w" + std::to_string(b.t.arg_register) + " of " + b.t.method + ": " +
+                            (b.hi >= 0 ? "ids " + std::to_string(b.lo) + ".." + std::to_string(b.hi) + " seen (" + b.how + ")"
+                                       : std::string("no id seen in the code")) +
+                            (listed > 0 ? ", " + std::to_string(listed) + " in the list" : std::string()) + ": " +
+                            std::to_string(sony_slots) + " slots (TROPHY_0.." + std::to_string(sony_slots - 1) + ")");
+            r.log.push_back(b.lo >= 1 ? "Sony trophy ids start at " + std::to_string(b.lo) +
+                                            ": id 0 is never passed, it is the Platinum (the system awards it); "
+                                            "TROPHY_1..N follow the PSN / Vita list order"
+                                      : b.lo == 0 ? std::string("Sony trophy id 0 is passed: 0-based ids (no Platinum slot)")
+                                                  : std::string("Sony trophy ids unknown: TROPHY_0 is id 0 (the Platinum on PSN / Vita lists)"));
+        }
+    }
     if (picks.empty()) {
         r.why = "no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, "
-                "no script command that unlocks, no id literals from main)";
+                "no script command that unlocks, no id literals from main, no Sony trophy unlock)";
         return r;
     }
     std::stable_sort(picks.begin(), picks.end(), [](const Pick& a, const Pick& b) { return a.rank > b.rank; });
@@ -4941,7 +5552,9 @@ Result makeNative(const std::string& main_nso, const std::vector<std::string>& s
     }
 
     u64 want = by_name ? ids.size() : 64;
-    if (!by_name) {
+    if (sony_slots > 0) {
+        want = static_cast<u64>(sony_slots);
+    } else if (!by_name) {
         s64 top = static_cast<s64>(string_ids.size()) - 1;
         for (const auto& p : picks) top = std::max(top, p.max_value);
         want = static_cast<u64>(std::min<s64>(std::max<s64>(top + 1, 64), 1024));
@@ -4962,6 +5575,8 @@ Result makeNative(const std::string& main_nso, const std::vector<std::string>& s
         s64 top = static_cast<s64>(string_ids.size()) - 1;   // a PC list's size, the constants callers pass
         for (const auto& p : picks) top = std::max(top, p.max_value);
         nbits = static_cast<u32>(std::min<s64>(std::max<s64>(top + 1, 64), 1024));
+        if (sony_slots > 0) nbits = static_cast<u32>(sony_slots);
+        if (nbits > room) r.log.push_back("only " + std::to_string(room) + " of " + std::to_string(nbits) + " ids fit in the free memory after .bss");
         nbits = static_cast<u32>(std::min<u64>(nbits, room));
     }
     if (nbits == 0 || !ramCheck(r, img.mapped, nbits, by_name)) {
@@ -4991,10 +5606,10 @@ Result makeNative(const std::string& main_nso, const std::vector<std::string>& s
         r.enum_name = picks[0].kind == 'o' ? "names (string object)" : picks[0].kind == 'w' ? "names (UTF-16 string)" : "names (C string)";
         for (size_t i = 0; i < ids.size(); ++i) r.achievements.push_back(Achievement{ids[i], static_cast<s64>(i), "", "", false});
     } else {
-        r.enum_name = "numbers";
+        r.enum_name = sony_slots > 0 ? "numbers (Sony trophy id)" : "numbers";
         for (u32 v = 0; v < nbits; ++v) {
             char b[24];
-            std::snprintf(b, sizeof(b), "ACHIEVEMENT_%u", v);
+            std::snprintf(b, sizeof(b), sony_slots > 0 ? "TROPHY_%u" : "ACHIEVEMENT_%u", v);
             r.achievements.push_back(Achievement{b, static_cast<s64>(v), "", "", false});
         }
     }
