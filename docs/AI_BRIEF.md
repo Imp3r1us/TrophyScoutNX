@@ -45,6 +45,13 @@ on a PC only.
    suspended): reads the hook's counter and bits through `dmnt:cht` and lists what was recorded.
 
 Tabs: Summary, Achievements, Functions, Saves/keys, Files, Kw, Hook. Log: `sdmc:/switch/TrophyScout/log.txt`.
+Updater (0.16.8, **ZL** on the game list, as TrophyNX's): `source/update.h/.cpp` (portable, tests/update_test.cpp) +
+`update_switch.cpp`. GitHub's latest release of Imp3r1us/TrophyScoutNX; the .nro's SHA-256 from the release's
+`version.json` (release.yml writes it, TrophyNX's format) or GitHub's asset `digest`; no checksum = refused. Newer
+version = offered; same version, other bytes = offered as "a different build"; older = not offered. Download to
+`<running nro>.new`, checked, then old -> `.old`, new -> the running name (argv[0], else sdmc:/switch/TrophyScout.nro),
+checked again; any failure puts the old one back. No RomFS, so the running file can be replaced. HTTPS is shared
+with the Steam fetch in `net.h` / `net_switch.cpp`.
 Two run modes: **applet** (from the album, little memory) and **full app** (hold R on a game).
 
 ## 3. The unlock hook (the core idea)

@@ -9,6 +9,7 @@
 #include "memscreen.h"
 #include "reflist.h"
 #include "steam.h"
+#include "update.h"
 #include "nso.h"
 #include "scanner.h"
 #include "ui.h"
@@ -135,8 +136,8 @@ bool hookFits(const std::string& work_nso, FILE* mf, bool applet_mode) {
 } // namespace
 
 int main(int argc, char* argv[]) {
-    (void)argc;
-    (void)argv;
+    // The file the updater replaces: this .nro, wherever and however it's named.
+    const std::string self_nro = update::selfPath(argc, argv);
 
     ui::init();
     const bool applet_mode = ui::isAppletMode();
@@ -190,6 +191,9 @@ int main(int argc, char* argv[]) {
         applog::write("steam: %s: %s", steam_game.c_str(), why.c_str());
         return false;
     };
+    // Updater (ZL on the game list): the first press checks, a second one installs what it found.
+    update::Check update_check;
+    bool update_ready = false;
     std::string last_error_stage;
     std::string last_error_msg;
     size_t line_scroll = 0;
@@ -233,6 +237,31 @@ int main(int argc, char* argv[]) {
         }
 
         if (state == ScreenState::GameList) {
+            if (kDown & HidNpadButton_ZL) {
+                if (update_ready) {
+                    ui::renderGameList(targets, selected_idx, list_scroll,
+                                       "Downloading TrophyScout " + update_check.release.version + "...", keywords.size(),
+                                       applet_mode);
+                    std::string summary;
+                    update::install(update_check, summary);
+                    status_banner = summary;
+                    update_ready = false;
+                } else {
+                    ui::renderGameList(targets, selected_idx, list_scroll, "Checking GitHub for a new TrophyScout...",
+                                       keywords.size(), applet_mode);
+                    update_check = update::check(self_nro);
+                    status_banner = update_check.message;
+                    update_ready = update_check.state == update::State::Available ||
+                                   update_check.state == update::State::Different;
+                    if (update_ready && !update_check.release.notes.empty()) {
+                        status_banner += " Changes:";
+                        for (const auto& n : update_check.release.notes) status_banner += " - " + n;
+                    }
+                }
+                dirty = true;
+                continue;
+            }
+            if (kDown && update_ready) update_ready = false;   // any other button: no install
             if (kDown & HidNpadButton_L) {
                 // Memory search in the running game (dmnt:cht), ending in TrophyNX memory rules.
                 std::string why;

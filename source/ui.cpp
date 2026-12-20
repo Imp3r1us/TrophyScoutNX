@@ -156,7 +156,7 @@ void renderGameList(const std::vector<GameTarget>& targets,
     moveToRow(42);
     drawDivider('=');
     std::printf("\x1b[32m[Up/Down]\x1b[0m Move  \x1b[32m[A]\x1b[0m Analyze  \x1b[32m[X]\x1b[0m Keywords  \x1b[32m[Y]\x1b[0m Rescan  \x1b[32m[-]\x1b[0m Check game  \x1b[32m[+]\x1b[0m Exit\n");
-    std::printf("\x1b[32m[R]\x1b[0m Steam list  \x1b[32m[L]\x1b[0m Memory search  (* = main available: dumped or read)");
+    std::printf("\x1b[32m[R]\x1b[0m Steam list  \x1b[32m[L]\x1b[0m Memory search  \x1b[32m[ZL]\x1b[0m Update  (* = main available)");
     consoleUpdate(NULL);
 }
 

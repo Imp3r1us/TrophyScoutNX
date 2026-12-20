@@ -16,6 +16,7 @@ int runEngineTests();
 int runHookTests();
 int runDiscoveryTests();
 int runReflistTests();
+int runUpdateTests();
 int runSteamTests();
 int runIl2cppTests();
 int runMemsearchTests(const std::string& tmp);
@@ -198,6 +199,7 @@ int main(int argc, char** argv) {
     failures += runDiscoveryTests();
     failures += runReflistTests();
     failures += runSteamTests();
+    failures += runUpdateTests();
     failures += runIl2cppTests();
     failures += runMemsearchTests(dir);
     std::printf(failures ? "%d FAILURE(S)\n" : "all checks passed\n", failures);

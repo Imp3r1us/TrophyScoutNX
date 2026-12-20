@@ -16,7 +16,7 @@ detail; this page is the "what do I press" version.
 | Your console's **`prod.keys`** | the system won't let homebrew read a game's code, so TrophyScout decrypts it itself. Dump them with Lockpick_RCM |
 | **`title.keys`** (eShop games) | an eShop game's key is in its ticket, encrypted for your console. Lockpick_RCM dumps these too |
 | **TrophyNX** (optional) | it shows the achievements; TrophyScout writes lists for it |
-| Internet on the console (optional) | to get a game's Steam list from TrophyScout itself (**R** on the game list) |
+| Internet on the console (optional) | to get a game's Steam list from TrophyScout itself (**R** on the game list) and updates (**ZL**) |
 | A PC (optional) | for other stores' lists (`tools/fetch_list.py`, Python 3) and the PC checks |
 
 Your keys are only read, never logged or uploaded. Never share them, and never put a key in an issue or a pull request.
@@ -42,8 +42,11 @@ a later one).
 
 On the first start TrophyScout creates `sdmc:/switch/TrophyScout/` with its folders.
 
-**Updating** is the same: replace `sdmc:/switch/TrophyScout.nro`. The `TrophyScout/` folder (drafts, hooks,
-lists) stays. If you used the old name *GameUnlockNX*, its `.nro` can go; its folder is still searched for keys.
+**Updating** (0.16.8+): press **ZL** on the game list. TrophyScout asks GitHub for the latest release and says
+what's new; press **ZL** again to install it. The download is checked against the release's SHA-256, written next
+to the running `.nro` (whatever its name) and swapped in only once it checks out; then press **+** and start
+TrophyScout again. Any other button cancels. By hand it's the same as installing: replace the `.nro`. Either way
+the `TrophyScout/` folder (drafts, hooks, lists) stays. If you used the old name *GameUnlockNX*, its `.nro` can go; its folder is still searched for keys.
 
 **Memory.** Homebrew opened from the album (applet mode) gets much less memory than homebrew opened by holding
 **R** while starting a game (title override). If an analysis of a big game fails from the album, use the
@@ -70,6 +73,7 @@ title override. The hook check (step 7) is the one thing that must run from the 
 | **X** | reload `keywords.txt` |
 | **-** (game list) | check the running game's hook (step 7) |
 | **L** (game list) | memory search in the running game (step 7b) |
+| **ZL** (game list) | check for a new TrophyScout; **ZL** again installs it (step 3) |
 | **+** | quit |
 
 The tabs: **Summary** (engine, build, which TrophyNX reader to start from, notes), **Achievements** (ids found),

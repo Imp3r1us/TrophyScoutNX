@@ -90,6 +90,16 @@ jobs:
         run: |
           mkdir -p sd/switch && cp dist/TrophyScout.nro sd/switch/
           (cd sd && zip -qr "../dist/TrophyScout-$V-sd.zip" switch)
+          # in-app updater (ZL, source/update.h): the .nro's SHA-256 and size, TrophyNX's version.json format
+          python3 - "$V" "${{ matrix.sha }}" > dist/version.json <<'PY'
+          import hashlib, json, os, sys
+          p = "dist/TrophyScout.nro"
+          data = open(p, "rb").read()
+          print(json.dumps({"app_version": sys.argv[1], "commit": sys.argv[2],
+                            "files": [{"path": "switch/TrophyScout.nro", "asset": "TrophyScout.nro",
+                                       "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}]}, indent=2))
+          PY
+          cat dist/version.json
           ls -l dist
       - name: Release notes
         if: steps.dl.outcome == 'success'
