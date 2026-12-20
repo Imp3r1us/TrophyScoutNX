@@ -79,8 +79,8 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata,
 std::string trophyList(const Result& r, const std::string& title_id, const std::string& game_name);
 
 // Adds the hook to an existing TrophyNX list (existing empty: a new list). An achievement the list already has
-// (same id or name) keeps its rule, with the hook's beside it as "_hook_rule" (TrophyNX takes one rule per
-// achievement); one without a rule takes the hook's; the others are added with "_source": "trophyscout-hook".
+// (same id or name) keeps its rule, with the hook's beside it as "_hook_rule" (TrophyNX 0.38.1+: either unlocks;
+// a created list is laid over the game's own); one without a rule takes the hook's; the others are added with "_source": "trophyscout-hook".
 // unmergeList takes out exactly that (remove_file: the list was the hook's alone).
 struct MergeStats {
     size_t kept = 0;     // achievements the list had

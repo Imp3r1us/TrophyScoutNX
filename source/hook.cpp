@@ -4974,7 +4974,7 @@ Result makeNative(const std::string& main_nso, const std::vector<std::string>& s
 
 // The hook's part of a TrophyNX list. Generated achievements carry "_source": kHookSource; a memory rule for an
 // achievement the list already had (with its own rule: TrophyNX takes one rule per achievement) is kept beside
-// it as "_hook_rule", which TrophyNX ignores; "_trophyscout_hook" at the top says what was added. Uninstalling
+// it as "_hook_rule" (TrophyNX 0.38.1+ reads it: either rule unlocks); "_trophyscout_hook" at the top says what was added. Uninstalling
 // removes exactly these.
 static const char* const kHookSource = "trophyscout-hook";
 
