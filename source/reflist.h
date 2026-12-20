@@ -116,6 +116,15 @@ size_t apply(const List& list, Analysis& a, const Finder* finder = nullptr);
 // list counts from 1), -1 if none. All -1 unless the ids are numbered that way and most values find one.
 std::vector<int> byNumber(const std::vector<std::string>& ref_ids, const std::vector<long long>& values);
 
+// Names for a numbered hook: for each value (an enum's, or a Sony trophy id when sony is set), the index of its
+// reference entry, -1 if none. Numbered ids go through byNumber (Steam's ACHIEVEMENT_000 is Sony's id 0, the
+// Platinum, on ports that kept Sony's numbering: Persona 4 Golden's TROPHY_34 = ACHIEVEMENT_034, checked in-game).
+// A Sony hook with a list without ids (a PSN / Vita / PS4 trophy list, in the console's order, Platinum first) goes
+// by position when the counts agree: as many entries as ids (with the Platinum) or one fewer (without it). how says
+// which rule named them, "" when none did.
+std::vector<int> forValues(const std::vector<RefAchievement>& ref, const std::vector<long long>& values, bool sony,
+                           std::string& how);
+
 // Exposed for the tests.
 std::vector<std::string> words(const std::string& s);
 int similarity(const std::string& found, const Entry& ref, std::string& how);

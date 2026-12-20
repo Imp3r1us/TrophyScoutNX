@@ -107,6 +107,39 @@ int runReflistTests() {
         n = reflist::byNumber(std::vector<std::string>(ids.begin(), ids.begin() + 10), values);
         RCHECK(n[0] == -1);
     }
+    // forValues(): Sony trophy ids 0..49 (0 = the Platinum) and Steam's ACHIEVEMENT_000..049 (Persona 4 Golden: TROPHY_34
+    // is ACHIEVEMENT_034, The Other Self, checked in-game), a PSN list without ids by position, and refusals.
+    {
+        std::vector<long long> ids;
+        for (int i = 0; i < 50; ++i) ids.push_back(i);
+        std::vector<RefAchievement> steam;
+        for (int i = 0; i < 50; ++i) {
+            char b[24];
+            std::snprintf(b, sizeof(b), "ACHIEVEMENT_%03d", i);
+            RefAchievement x;
+            x.id = b;
+            x.name = "n" + std::to_string(i);
+            steam.push_back(x);
+        }
+        std::string how;
+        std::vector<int> n = reflist::forValues(steam, ids, true, how);
+        RCHECK(how == "number" && n[0] == 0 && n[34] == 34 && n[49] == 49);
+        // A PSN list (names only), Platinum first: by position.
+        std::vector<RefAchievement> psn = steam;
+        for (auto& x : psn) x.id.clear();
+        n = reflist::forValues(psn, ids, true, how);
+        RCHECK(how.rfind("position", 0) == 0 && n[0] == 0 && n[34] == 34);
+        // Without the Platinum (49 entries): entry 0 is trophy 1.
+        std::vector<RefAchievement> nopl(psn.begin() + 1, psn.end());
+        n = reflist::forValues(nopl, ids, true, how);
+        RCHECK(n[0] == -1 && n[1] == 0 && n[34] == 33 && n[49] == 48);
+        // Counts that disagree, or a hook that isn't Sony: no names by position.
+        std::vector<RefAchievement> short_list(psn.begin(), psn.begin() + 40);
+        n = reflist::forValues(short_list, ids, true, how);
+        RCHECK(how.empty() && n[34] == -1);
+        n = reflist::forValues(psn, ids, false, how);
+        RCHECK(how.empty() && n[0] == -1);
+    }
     // apply(): names that don't match, numbered ids -> matched by number.
     {
         reflist::List l;

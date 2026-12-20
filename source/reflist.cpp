@@ -617,6 +617,37 @@ std::vector<int> byNumber(const std::vector<std::string>& ref_ids, const std::ve
     return out;
 }
 
+std::vector<int> forValues(const std::vector<RefAchievement>& ref, const std::vector<long long>& values, bool sony,
+                           std::string& how) {
+    how.clear();
+    std::vector<int> out(values.size(), -1);
+    if (ref.empty() || values.empty()) return out;
+    size_t with_id = 0;
+    std::vector<std::string> ids;
+    for (const auto& x : ref) {
+        with_id += !x.id.empty();
+        ids.push_back(x.id);
+    }
+    if (with_id == ref.size()) {
+        out = byNumber(ids, values);
+        for (int i : out) {
+            if (i >= 0) how = "number";
+        }
+        return out;
+    }
+    if (!sony || with_id != 0) return out;
+    // Sony ids 0..N-1 (0 = the Platinum, never passed). Only consecutive ids from 0, as Sony numbers them.
+    for (size_t k = 0; k < values.size(); ++k) {
+        if (values[k] != static_cast<long long>(k)) return out;
+    }
+    const size_t n = values.size();
+    const long long skip = ref.size() == n ? 0 : ref.size() + 1 == n ? 1 : -1;
+    if (skip < 0) return out;
+    for (size_t k = static_cast<size_t>(skip); k < n; ++k) out[k] = static_cast<int>(k - static_cast<size_t>(skip));
+    how = skip ? "position (no Platinum in the list)" : "position (Platinum first)";
+    return out;
+}
+
 bool parse(const std::string& text_in, List& out, std::string& why) {
     std::string text = text_in;
     if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF) text.erase(0, 3);   // UTF-8 BOM

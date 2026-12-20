@@ -63,6 +63,35 @@ u64 freeHeap() {
 // No unlock found: a recording hook instead, for any engine with names (Unity methods, Unreal functions, C#
 // port methods, native symbols). It unlocks nothing; it shows which functions run when the player earns
 // something, for an events file (switch/TrophyScout/events/<TID>.txt: id | function).
+// A numbered hook's names from the reference list, when its ids didn't name most of them: Steam's ACHIEVEMENT_00..
+// in the enum's order, or a Sony trophy id (TROPHY_n) by the list's number n or by its position in a PSN list.
+void nameByNumber(hook::Result& r, const Analysis& a) {
+    if (r.by_name || a.reference.empty() || r.achievements.empty()) return;
+    std::vector<long long> values;
+    size_t named = 0;
+    for (const auto& ach : r.achievements) {
+        values.push_back(ach.value);
+        named += !ach.display.empty();
+    }
+    if (named * 2 >= values.size()) return;
+    const bool sony = r.enum_name.find("Sony") != std::string::npos;
+    std::string how;
+    const std::vector<int> num = reflist::forValues(a.reference, values, sony, how);
+    size_t got = 0;
+    for (size_t k = 0; k < num.size(); ++k) {
+        if (num[k] < 0) continue;
+        const RefAchievement& x = a.reference[static_cast<size_t>(num[k])];
+        r.achievements[k].display = x.name;
+        r.achievements[k].desc = x.desc;
+        r.achievements[k].hidden = x.hidden;
+        ++got;
+    }
+    r.log.push_back(got ? "names from the reference list by " + how + ": " + std::to_string(got) + " of " +
+                              std::to_string(values.size())
+                        : std::string("reference list: its ids aren't numbered like the hook's ") +
+                              (sony ? "Sony trophy ids (nor a PSN list of the same count)" : "values"));
+}
+
 void recordingInstead(hook::Result& r, const std::string& main_nso, const std::vector<u8>& metadata) {
     if (r.ok) return;
     hook::Result rec = hook::makeRecord(main_nso, metadata);
@@ -648,6 +677,7 @@ int main(int argc, char* argv[]) {
                                 id = id.substr(0, us);
                             }
                         }
+                        nameByNumber(last_hook, last_analysis);
                         if (!last_analysis.reference.empty() && !last_hook.achievements.empty()) {
                             size_t named = 0;
                             for (const auto& a : last_hook.achievements) named += !a.display.empty();
@@ -714,25 +744,7 @@ int main(int argc, char* argv[]) {
                                 ach.hidden = r->hidden;
                             }
                         }
-                        // Numbered lists (ACHIEVEMENT_00..) in the enum's order, when the names didn't match.
-                        if (!last_hook.by_name && !last_analysis.reference.empty()) {
-                            std::vector<std::string> ref_ids;
-                            for (const auto& x : last_analysis.reference) ref_ids.push_back(x.id);
-                            std::vector<long long> values;
-                            size_t named = 0;
-                            for (const auto& ach : last_hook.achievements) {
-                                values.push_back(ach.value);
-                                named += !ach.display.empty();
-                            }
-                            const std::vector<int> num = reflist::byNumber(ref_ids, values);
-                            for (size_t k = 0; named * 2 < values.size() && k < num.size(); ++k) {
-                                if (num[k] < 0) continue;
-                                const RefAchievement& x = last_analysis.reference[static_cast<size_t>(num[k])];
-                                last_hook.achievements[k].display = x.name;
-                                last_hook.achievements[k].desc = x.desc;
-                                last_hook.achievements[k].hidden = x.hidden;
-                            }
-                        }
+                        nameByNumber(last_hook, last_analysis);
                         if (!last_analysis.reference.empty() && !last_hook.achievements.empty()) {
                             size_t named = 0;
                             for (const auto& a : last_hook.achievements) named += !a.display.empty();
