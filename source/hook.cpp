@@ -25,6 +25,8 @@ namespace hook {
 
 namespace {
 
+bool g_direct_report = false;   // setDirectReport: the direct report is off by default
+
 constexpr u32 kCaveInstructions = 17;
 constexpr u64 kCaveStride = 80;          // up to 19 instructions, 16-aligned
 constexpr size_t kMaxHooks = 4;
@@ -3154,7 +3156,7 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
     const size_t log_before = r.log.size();
     bool placed = false;
     for (int pass = 0; pass < 2 && !placed; ++pass) {
-        const bool with_report = pass == 0 && r.build_id.size() >= 16;
+        const bool with_report = pass == 0 && g_direct_report && r.build_id.size() >= 16;
         if (pass == 0 && !with_report) continue;
         r.log.resize(log_before);
         r.hooks.clear();
@@ -3462,7 +3464,7 @@ bool placeHooks(Result& r, std::vector<Target>& targets, const std::vector<Regio
         return n;
     };
     fit = place(0);
-    if (reports && fit && r.build_id.size() >= 16 && !regions.empty()) {
+    if (reports && g_direct_report && fit && r.build_id.size() >= 16 && !regions.empty()) {
         const std::vector<u8> plain_ips = r.ips;
         const std::vector<Target> plain_hooks = r.hooks, plain_targets = targets;
         if (place(regions[0].lo) >= fit) {
@@ -6312,6 +6314,9 @@ bool writeFiles(const Result& r, const std::string& dir, const std::string& titl
     }
     return true;
 }
+
+void setDirectReport(bool on) { g_direct_report = on; }
+bool directReport() { return g_direct_report; }
 
 bool hasReport(const Result& r) {
     for (const auto& l : r.log)

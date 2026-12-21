@@ -46,7 +46,7 @@ grep -q "left out PS5Trophies::UnlockTrophy: another platform's unlock, disabled
 grep -q "^hook " "$out/num.txt" && ! grep -q "ShowText" "$out/name.txt" || true
 # Sony port, stripped: the main thread's queue (w0) wins over the worker thread's unnamed unlock stub (w2, fallback);
 # ids 1..12 from the dispatcher's range check, 13 slots with the Platinum's 0; the patch passes hook::verify.
-"$out/hook_cli" "$out/sony_queue.nso" native "$out/sony_queue" FAKE fake > "$out/sony_queue.txt" 2>&1 || true
+TS_DIRECT_REPORT=1 "$out/hook_cli" "$out/sony_queue.nso" native "$out/sony_queue" FAKE fake > "$out/sony_queue.txt" 2>&1 || true
 for want in "seed \"sceNpTrophyInit\" (Sony trophy API sceNpTrophyInit, not an unlock)" "trophy source file" \
             "left out sceNpTrophyCreateContext stub at main+.*: setup or teardown API" \
             "candidate sceNpTrophyUnlockTrophy-shaped stub sub_.* (number id in w2, called by main+.* with x3 = a stack slot set to -1" \

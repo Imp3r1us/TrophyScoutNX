@@ -70,7 +70,9 @@ On a game that already hooks, so a result is easy to check. Graveyard Keeper 2 `
       earn one achievement. `UNLOCKED` with the right name. Sifu only: load a save that already has achievements
       and check whether they come back at load (`m_OnSaveLoadedAchievements`, untested).
 
-## 7. Direct report (0.15.20–0.16.7)
+## 7. Direct report (0.15.20–0.16.16; off from 0.16.17)
+
+0.16.17: check that Undertale 010080B00AD66000, with a hook made again, no longer freezes on an unlock and that the unlock shows through memory.
 
 SUPERHOT gets 0x10801 (no session left) and still unlocks through memory. Check one game that has room.
 
