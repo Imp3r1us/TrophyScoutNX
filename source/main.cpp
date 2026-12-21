@@ -94,15 +94,33 @@ void nameByNumber(hook::Result& r, const Analysis& a) {
                               (sony ? "Sony trophy ids (nor a PSN list of the same count)" : "values"));
 }
 
-// A Sony trophy hook (a PS3 / Vita / PS4 / PS5 port) that no list names: the PlayStation list from TrueTrophies,
-// chosen by the hook's trophy count, written as lists/<tid>.txt and used at once (the next analysis reads it too).
-void psnListFor(hook::Result& r, Analysis& a, const std::string& title, const std::string& tid) {
-    if (!r.ok || r.by_name || r.enum_name.find("Sony") == std::string::npos || r.achievements.empty()) return;
+// A PlayStation port's trophy names from TrueTrophies, for a hook that no list names: a Sony trophy hook (by
+// number), or a hook by the game's own keys when the game also orders them (a GameMaker trophy_init table: the
+// order is the PSN one). The list is written as lists/<tid>.txt and used at once (the next analysis reads it too).
+bool psnListWanted(const hook::Result& r, const Analysis& a) {
+    if (!r.ok || r.achievements.empty()) return false;
     size_t named = 0;
     for (const auto& ach : r.achievements) named += !ach.display.empty();
-    if (named * 2 >= r.achievements.size()) return;
+    if (named * 2 >= r.achievements.size()) return false;
+    if (!r.by_name) return r.enum_name.find("Sony") != std::string::npos;
+    const auto& order = a.gm_script.order;
+    if (order.empty()) return false;
+    for (const auto& ach : r.achievements) {
+        if (std::find(order.begin(), order.end(), ach.name) == order.end()) return false;
+    }
+    return true;
+}
+
+void psnListFor(hook::Result& r, Analysis& a, const std::string& title, const std::string& tid) {
+    if (!psnListWanted(r, a)) return;
+    truetrophies::Keys keys;
+    if (r.by_name) {
+        keys.order = a.gm_script.order;
+        keys.numbers = a.gm_script.numbers;
+        keys.from = a.gm_script.order_from;
+    }
     std::string path, summary, why;
-    if (!truetrophies::fetchList(title, tid, r.achievements.size(), path, summary, why)) {
+    if (!truetrophies::fetchList(title, tid, r.achievements.size(), r.by_name ? &keys : nullptr, path, summary, why)) {
         r.log.push_back("PlayStation list: " + why);
         applog::write("truetrophies: %s", why.c_str());
         return;
@@ -114,8 +132,25 @@ void psnListFor(hook::Result& r, Analysis& a, const std::string& title, const st
         return;
     }
     reflist::apply(list, a, nullptr);
-    r.log.push_back("PlayStation list: " + summary + " (the hook is a Sony trophy hook)");
-    nameByNumber(r, a);
+    r.log.push_back("PlayStation list: " + summary +
+                    (r.by_name ? " (keys in " + (keys.from.empty() ? std::string("the game's") : keys.from) + "'s order)"
+                               : std::string(" (the hook is a Sony trophy hook)")));
+    if (!r.by_name) {
+        nameByNumber(r, a);
+        return;
+    }
+    size_t got = 0;
+    for (auto& ach : r.achievements) {
+        for (const auto& x : a.reference) {
+            if (x.id != ach.name || !ach.display.empty()) continue;
+            ach.display = x.name;
+            ach.desc = x.desc;
+            ach.hidden = x.hidden;
+            ++got;
+        }
+    }
+    r.log.push_back("names from the PlayStation list by key: " + std::to_string(got) + " of " +
+                    std::to_string(r.achievements.size()));
 }
 
 void recordingInstead(hook::Result& r, const std::string& main_nso, const std::vector<u8>& metadata) {
@@ -732,7 +767,7 @@ int main(int argc, char* argv[]) {
                             }
                         }
                         nameByNumber(last_hook, last_analysis);
-                        if (last_hook.enum_name.find("Sony") != std::string::npos) {
+                        if (psnListWanted(last_hook, last_analysis)) {
                             ui::renderStageProgress(active_target.display_name, 6, 7, "Getting the trophy names",
                                                     "PlayStation list from TrueTrophies", 0.9, keywords.size(), applet_mode);
                             psnListFor(last_hook, last_analysis,

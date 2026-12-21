@@ -64,6 +64,38 @@ int runTrueTrophiesTests() {
     TCHECK(truetrophies::fits(50, 50) && truetrophies::fits(49, 50) && truetrophies::fits(7, 0));
     TCHECK(!truetrophies::fits(51, 50) && !truetrophies::fits(0, 0) && !truetrophies::fits(30, 50));
 
+    // A hook by key: the game's keys replace TROPHY_<n>, by number or by position (Platinum first).
+    {
+        truetrophies::Keys k;
+        k.order = {"tundra", "ruins"};
+        k.numbers = {2, 1};
+        auto byNum = e;
+        TCHECK(truetrophies::rekey(byNum, k) && byNum[0].id == "TROPHY_000" && byNum[1].id == "ruins" &&
+               byNum[2].id == "tundra");
+        k.numbers = {-1, -1};
+        auto byPos = e;
+        TCHECK(truetrophies::rekey(byPos, k) && byPos[1].id == "tundra" && byPos[2].id == "ruins");
+        k.numbers = {2, 7};   // no trophy 7 on the page
+        auto missing = e;
+        TCHECK(!truetrophies::rekey(missing, k) && missing[1].id == "TROPHY_001");
+        k.numbers = {2, 2};
+        auto twice = e;
+        TCHECK(!truetrophies::rekey(twice, k));
+        k.order = {"a"};   // 1 key for 3 trophies: another version of the game
+        k.numbers = {-1};
+        auto other = e;
+        TCHECK(!truetrophies::rekey(other, k));
+        k.order = {"tundra", "ruins"};
+        k.numbers = {2, 1};
+        k.from = "gml_Script_trophy_init";
+        auto keyed = e;
+        truetrophies::rekey(keyed, k);
+        const std::string kt = truetrophies::listText("/game/Undertale/trophies", "2026-12-21T00:00:00Z", "010080B00AD66000",
+                                                      keyed, &k);
+        TCHECK(kt.find("# ids: the game's own keys (order from gml_Script_trophy_init), by PSN number") != std::string::npos);
+        TCHECK(kt.find("\nruins | A Prince Appears | Rescue Yukiko Amagi | hidden\n") != std::string::npos);
+    }
+
     if (!failures) std::printf("truetrophies: all checks passed\n");
     return failures;
 }

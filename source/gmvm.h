@@ -17,6 +17,11 @@ struct Script {
     int bytecode = 0;                // GEN8 bytecode version
     size_t calls = 0;                // call sites with a string first argument
     std::vector<std::string> ids;    // those strings, first seen first ("ruins", "mouse"...)
+    // The ids in the game's own order: the code that pushes all of them (trophy_init's table), first push first.
+    // numbers[k]: the number pushed just before order[k] there ("1", "item_1"...: its PSN trophy number), or -1.
+    std::vector<std::string> order;
+    std::vector<int> numbers;
+    std::string order_from;          // the code entry it came from ("gml_Script_trophy_init")
     std::vector<std::string> log;    // what was looked at, and why scripts were left out
     std::string why;                 // empty when found
     bool found() const { return index >= 0 && !ids.empty(); }

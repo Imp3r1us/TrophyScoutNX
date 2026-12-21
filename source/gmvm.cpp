@@ -3,6 +3,7 @@
 #include "analyzer.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <unordered_map>
@@ -228,6 +229,84 @@ Script findUnlockScript(u64 size, const std::function<bool(u64, void*, size_t)>&
     out.index = candidates[best].first;
     out.calls = calls[best];
     out.ids = ids[best];
+
+    // The ids' own order: the blob that pushes every id (a table such as trophy_init's), with the number pushed
+    // just before each one when there is one (a decimal string or an int).
+    std::vector<u32> blob_entry;   // the CODE entry of each blob, for its name
+    for (u32 p : f.list("CODE")) {
+        u32 len = 0, rel = 0, sub = 0;
+        if (!f.u32At(p + 4, len) || !f.u32At(p + 12, rel) || !f.u32At(p + 16, sub) || sub != 0) continue;
+        const u32 start = p + 12 + rel;
+        const auto at = std::lower_bound(blobs.begin(), blobs.end(), std::make_pair(start, start + len));
+        if (at != blobs.end() && at->first == start) {
+            if (blob_entry.size() < blobs.size()) blob_entry.resize(blobs.size(), 0);
+            if (!blob_entry[static_cast<size_t>(at - blobs.begin())]) blob_entry[static_cast<size_t>(at - blobs.begin())] = p;
+        }
+    }
+    for (size_t bi = 0; bi < blobs.size(); ++bi) {
+        std::vector<std::string> order;
+        std::vector<int> numbers;
+        long long last_number = -1;   // pushed by the previous instruction
+        for (u32 a = blobs[bi].first; a + 4 <= blobs[bi].second;) {
+            u32 w = 0;
+            if (!f.u32At(a, w)) break;
+            const u32 op = w >> 24, t1 = (w >> 16) & 0xF;
+            long long number = -1;
+            if ((op & 0xFC) == 0xC0 && t1 == 6) {
+                u32 si = 0;
+                if (f.u32At(a + 4, si) && si < strg.size()) {
+                    const std::string str = f.str(strg[si] + 4);
+                    if (!str.empty() && str.size() < 6 && str.find_first_not_of("0123456789") == std::string::npos) {
+                        number = std::atoll(str.c_str());
+                    } else if (std::find(out.ids.begin(), out.ids.end(), str) != out.ids.end()) {
+                        const auto had = std::find(order.begin(), order.end(), str);
+                        if (had == order.end()) {
+                            order.push_back(str);
+                            numbers.push_back(static_cast<int>(last_number));
+                        } else if (last_number >= 0) {   // a later number wins (an array's index came first)
+                            numbers[static_cast<size_t>(had - order.begin())] = static_cast<int>(last_number);
+                        }
+                    }
+                }
+            } else if ((op & 0xFC) == 0xC0 && t1 == 2) {
+                u32 v = 0;
+                if (f.u32At(a + 4, v) && v < 100000) number = v;
+            } else if (op == 0x84 && t1 == 0xF) {   // pushi.e
+                const int16_t v = static_cast<int16_t>(w & 0xFFFF);
+                if (v >= 0) number = v;
+            }
+            if (op != 0x07) last_number = number;   // conv keeps the value
+            a += instrSize(w);
+        }
+        // Every id, each with its own number: the best table; else the first that orders them all.
+        bool numbered = !numbers.empty();
+        for (size_t i = 0; i < numbers.size() && numbered; ++i) {
+            numbered = numbers[i] >= 0;
+            for (size_t j = 0; j < i && numbered; ++j) numbered = numbers[j] != numbers[i];
+        }
+        const bool have_numbered = !out.numbers.empty() && out.numbers[0] >= 0;
+        if (order.size() == out.ids.size() && (out.order.empty() || (numbered && !have_numbered))) {
+            if (!numbered) numbers.assign(order.size(), -1);
+            out.order = order;
+            out.numbers = numbers;
+            out.order_from.clear();
+            u32 name_off = 0;
+            if (bi < blob_entry.size() && blob_entry[bi] && f.u32At(blob_entry[bi], name_off)) out.order_from = f.str(name_off);
+        }
+    }
+    // Numbers only when every id has its own, all different.
+    for (size_t i = 0; i < out.numbers.size(); ++i) {
+        bool bad = out.numbers[i] < 0;
+        for (size_t j = 0; j < i && !bad; ++j) bad = out.numbers[j] == out.numbers[i];
+        if (bad) {
+            out.numbers.assign(out.order.size(), -1);
+            break;
+        }
+    }
+    if (!out.order.empty()) {
+        out.log.push_back("id order from " + (out.order_from.empty() ? std::string("a code entry") : out.order_from) +
+                          (out.numbers.empty() || out.numbers[0] < 0 ? "" : ", with a number for each id"));
+    }
     return out;
 }
 

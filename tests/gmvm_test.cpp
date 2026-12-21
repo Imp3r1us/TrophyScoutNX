@@ -46,6 +46,9 @@ int runGmvmTests(const std::string& dir) {
     GCHECK(s.found() && s.name == "trophy_unlock" && s.index == 2 && s.bytecode == 16);
     GCHECK(s.calls == 3);   // the call with a variable has no string
     GCHECK(s.ids == std::vector<std::string>({"ruins", "mouse"}));
+    GCHECK(s.order == std::vector<std::string>({"mouse", "ruins"}));   // trophy_init's table, not the calls' order
+    GCHECK(s.numbers == std::vector<int>({1, 2}));
+    GCHECK(s.order_from == "gml_Script_trophy_init");
     bool left_out = false;
     for (const auto& l : s.log) left_out = left_out || l == "left out script achievement_get_state";
     GCHECK(left_out);

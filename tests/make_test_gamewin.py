@@ -2,13 +2,14 @@
 #   scripts  0 trophy_init, 1 achievement_get_state (a query: left out), 2 trophy_unlock (the unlock, runner number 2)
 #   code     an object event calling trophy_unlock("ruins"), ("mouse") after a number and a double, with a variable
 #            (no string), and "ruins" again: 4 string calls, ids ruins, mouse
+#   trophy_init  the ids' own order and numbers: ["mouse", "ruins"], then "1" "mouse" "2" "ruins"
 # usage: make_test_gamewin.py <out file> [bytecode version]
 import struct, sys
 
 out = sys.argv[1]
 bc = int(sys.argv[2]) if len(sys.argv) > 2 else 16
 strings = ["trophy_init", "achievement_get_state", "trophy_unlock", "gml_Script_trophy_init",
-           "gml_Script_trophy_unlock", "gml_Object_obj_awarder_Step_0", "ruins", "mouse"]
+           "gml_Script_trophy_unlock", "gml_Object_obj_awarder_Step_0", "ruins", "mouse", "1", "2"]
 S = {s: i for i, s in enumerate(strings)}
 
 chunks = []   # (name, builder(base) -> bytes); pointers are absolute, so lay out sizes first
@@ -35,11 +36,13 @@ for k in range(len(calls) - 1):
     o = calls[k]
     code = code[:o + 4] + u32(calls[k + 1] - o) + code[o + 8:]
 tiny = u32(0x9D000000)   # the scripts' own code: exit
+def ps(name): return u32(0xC0060000, S[name])
+init = u32(0x840F0000) + ps("mouse") + u32(0x840F0000) + ps("ruins") + ps("1") + ps("mouse") + ps("2") + ps("ruins") + u32(0x9D000000)   # trophy_init
 
 # Layout: FORM header, GEN8, SCPT, CODE (entries then blobs), FUNC, STRG.
 gen8 = bytes([0, bc]) + b"\0" * 62
 def chunk_size_scpt(): return 4 + 3 * 4 + 3 * 8
-def chunk_size_code(): return 4 + 3 * 4 + 3 * 20 + len(tiny) * 2 + len(code)
+def chunk_size_code(): return 4 + 3 * 4 + 3 * 20 + len(init) + len(tiny) + len(code)
 def chunk_size_func(): return 4 + 12
 strg_body = b"".join(u32(len(s)) + s.encode() + b"\0" for s in strings)
 def chunk_size_strg(): return 4 + 4 * len(strings) + len(strg_body)
@@ -61,14 +64,14 @@ scpt = u32(3, b + 16, b + 24, b + 32) + u32(sp("trophy_init"), 0) + u32(sp("achi
 b = bases["CODE"]
 entries_at = [b + 16 + 20 * i for i in range(3)]
 blobs_at = b + 16 + 60
-blob_starts = [blobs_at, blobs_at + len(tiny), blobs_at + 2 * len(tiny)]
-blob_lens = [len(tiny), len(tiny), len(code)]
+blob_starts = [blobs_at, blobs_at + len(init), blobs_at + len(init) + len(tiny)]
+blob_lens = [len(init), len(tiny), len(code)]
 names = ["gml_Script_trophy_init", "gml_Script_trophy_unlock", "gml_Object_obj_awarder_Step_0"]
 code_chunk = u32(3, *entries_at)
 for i in range(3):
     rel = blob_starts[i] - (entries_at[i] + 12)
     code_chunk += u32(sp(names[i]), blob_lens[i]) + struct.pack("<HHiI", 0, 0, rel, 0)
-code_chunk += tiny + tiny + code
+code_chunk += init + tiny + code
 func = u32(1, sp("trophy_unlock"), len(calls), blob_starts[2] + calls[0])
 strg = u32(len(strings), *strg_at) + strg_body
 

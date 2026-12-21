@@ -211,14 +211,44 @@ std::vector<reflist::Entry> parseTrophies(const std::string& html) {
     return out;
 }
 
+bool rekey(std::vector<reflist::Entry>& entries, const Keys& keys) {
+    const size_t n = keys.order.size();
+    if (n == 0 || (entries.size() != n && entries.size() != n + 1)) return false;
+    std::vector<reflist::Entry> out = entries;
+    const bool numbered = keys.numbers.size() == n &&
+                          std::all_of(keys.numbers.begin(), keys.numbers.end(), [](int x) { return x >= 0; });
+    for (size_t k = 0; k < n; ++k) {
+        size_t at = entries.size();
+        if (numbered) {
+            char id[24];
+            std::snprintf(id, sizeof(id), "TROPHY_%03d", keys.numbers[k]);
+            for (size_t i = 0; i < entries.size(); ++i) {
+                if (entries[i].id == id) at = i;
+            }
+        } else {
+            at = k + (entries.size() - n);   // the Platinum first when the page has one more
+        }
+        if (at >= entries.size() || out[at].id.rfind("TROPHY_", 0) != 0) return false;   // missing or taken twice
+        out[at].id = keys.order[k];
+    }
+    entries = out;
+    return true;
+}
+
 std::string listText(const std::string& path, const std::string& retrieved, const std::string& tid,
-                     const std::vector<reflist::Entry>& entries) {
+                     const std::vector<reflist::Entry>& entries, const Keys* keys) {
     std::string slug = path.size() > 15 ? path.substr(6, path.size() - 15) : path;
     std::string t = "# TrophyScout reference list: id | name | description | hidden\n";
     t += "# source: TrueTrophies " + slug + "\n";
     t += "# url: " + pageUrl(path) + "\n# retrieved: " + retrieved + "\n";
     if (!tid.empty()) t += "# tid: " + tid + "\n";
-    t += "# ids: TROPHY_<n> = the trophy's PSN number (the page's order, the Platinum first)\n";
+    if (keys) {
+        t += "# ids: the game's own keys" + (keys->from.empty() ? std::string() : " (order from " + keys->from + ")") +
+             (!keys->numbers.empty() && keys->numbers[0] >= 0 ? ", by PSN number" : ", by position") +
+             "; TROPHY_<n> = the trophy's PSN number\n";
+    } else {
+        t += "# ids: TROPHY_<n> = the trophy's PSN number (the page's order, the Platinum first)\n";
+    }
     t += "# fetched by: TrophyScout on the console\n";
     for (const auto& e : entries) {
         t += clean(e.id) + " | " + clean(e.name) + " | " + clean(e.desc) + (e.hidden ? " | hidden" : "") + "\n";

@@ -58,8 +58,8 @@ void writeCache(const std::vector<std::string>& paths) {
 
 } // namespace
 
-bool fetchList(const std::string& switch_title, const std::string& tid, size_t slots, std::string& out_path,
-               std::string& summary, std::string& why) {
+bool fetchList(const std::string& switch_title, const std::string& tid, size_t slots, const Keys* keys,
+               std::string& out_path, std::string& summary, std::string& why) {
     if (!net::online(why)) return false;
     net::Session session;
     if (!session.ok) {
@@ -93,8 +93,8 @@ bool fetchList(const std::string& switch_title, const std::string& tid, size_t s
             tried += (tried.empty() ? "" : ", ") + pages[i].path + " (" + err + ")";
             continue;
         }
-        const std::vector<reflist::Entry> entries = parseTrophies(html);
-        if (!fits(entries.size(), slots)) {
+        std::vector<reflist::Entry> entries = parseTrophies(html);
+        if (keys ? !rekey(entries, *keys) : !fits(entries.size(), slots)) {
             tried += (tried.empty() ? "" : ", ") + pages[i].path + " (" + std::to_string(entries.size()) + " trophies)";
             continue;
         }
@@ -105,7 +105,7 @@ bool fetchList(const std::string& switch_title, const std::string& tid, size_t s
             std::remove(bak.c_str());
             std::rename(out_path.c_str(), bak.c_str());
         }
-        const std::string t = listText(pages[i].path, utcNow(), tid, entries);
+        const std::string t = listText(pages[i].path, utcNow(), tid, entries, keys);
         FILE* fp = std::fopen(out_path.c_str(), "wb");
         const bool ok = fp && std::fwrite(t.data(), 1, t.size(), fp) == t.size();
         if (fp) std::fclose(fp);
