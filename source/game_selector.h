@@ -22,6 +22,7 @@ struct GameTarget {
     std::string resolved_main_path;
     u64 title_id = 0;          // 0 when unknown (SD folder not named after a title id)
     std::string title_name;    // game name without the "[TID]" suffix
+    std::string english_name;  // the control data's English name, when it differs (other console languages)
     bool has_main = false;
     bool from_exefs = false;   // main is read from the installed game's ExeFS, not from a dumped file
 };

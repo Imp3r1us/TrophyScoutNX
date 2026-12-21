@@ -72,7 +72,7 @@ int main(int argc, char** argv) {
             for (size_t n; (n = std::fread(buf, 1, sizeof(buf), mp)) > 0;) m.insert(m.end(), buf, buf + n);
             std::fclose(mp);
         }
-    } else if (a2 != "-" && a2 != "record" && a2 != "gamemaker" && a2 != "native") {
+    } else if (a2 != "-" && a2 != "record" && a2 != "gamemaker" && a2 != "native" && a2 != "level5") {
         FILE* fp = std::fopen(argv[2], "rb");
         if (!fp) return 1;
         u8 buf[65536];
@@ -114,6 +114,7 @@ int main(int argc, char** argv) {
     hook::Result r = a2.rfind("record", 0) == 0 ? hook::makeRecord(argv[1], m)
                      : a2 == "gamemaker" ? hook::makeGameMaker(argv[1], ids, have_vm ? &vm : nullptr)
                      : a2 == "native"    ? hook::makeNative(argv[1], ids)
+                     : a2 == "level5"    ? hook::makeLevel5(argv[1], argv[4])
                      : events.empty() ? hook::make(argv[1], m, ids)
                                       : hook::makeEvents(argv[1], events, m);
     if (r.ok && !events.empty()) {   // events files use the list's own ids

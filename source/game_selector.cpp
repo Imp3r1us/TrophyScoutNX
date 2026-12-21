@@ -152,10 +152,18 @@ namespace {
 
 // The name in the system's language, else any readable one. [21.0.0+] titles may keep their names
 // Deflate-compressed (nacp_title.h); libnx's language choice then runs on a copy with the plain entries.
-bool nameFrom(NsApplicationControlData* ctrl, std::string& out, std::string& diag) {
+bool nameFrom(NsApplicationControlData* ctrl, std::string& out, std::string& diag, std::string* english) {
     std::vector<u8> entries;
     if (!nacp::titleEntries(reinterpret_cast<const u8*>(&ctrl->nacp), sizeof(ctrl->nacp), entries, diag)) return false;
     const size_t count = entries.size() / nacp::kEntrySize;
+    // The English name too (entry 0 American, 1 British): PlayStation and Steam sites list games by it.
+    for (size_t i = 0; english && i < 2 && i < count; ++i) {
+        const char* name = reinterpret_cast<const char*>(&entries[i * nacp::kEntrySize]);
+        if (nacp::validName(name, 0x200)) {
+            *english = name;
+            break;
+        }
+    }
     std::unique_ptr<NacpStruct> plain(new (std::nothrow) NacpStruct);
     if (plain) {
         std::memcpy(plain.get(), &ctrl->nacp, sizeof(NacpStruct));
@@ -179,7 +187,7 @@ bool nameFrom(NsApplicationControlData* ctrl, std::string& out, std::string& dia
     return false;
 }
 
-bool readTitleName(u64 tid, NsApplicationControlData* ctrl, std::string& out, std::string& diag) {
+bool readTitleName(u64 tid, NsApplicationControlData* ctrl, std::string& out, std::string& diag, std::string* english) {
     u64 actual = 0;
     char buf[64];
     if (hosversionAtLeast(19, 0, 0)) {
@@ -188,7 +196,7 @@ bool readTitleName(u64 tid, NsApplicationControlData* ctrl, std::string& out, st
         const Result rc = nsGetApplicationControlData2(NsApplicationControlSource_Storage, tid, ctrl, sizeof(*ctrl),
                                                        0xFF, 0, &actual, &unk);
         std::string d;
-        if (R_SUCCEEDED(rc) && nameFrom(ctrl, out, d)) return true;
+        if (R_SUCCEEDED(rc) && nameFrom(ctrl, out, d, english)) return true;
         std::snprintf(buf, sizeof(buf), "call 2: 0x%X, %llu bytes", rc, static_cast<unsigned long long>(actual));
         diag = std::string(buf) + (R_SUCCEEDED(rc) ? ", " + d : "");
     }
@@ -196,7 +204,7 @@ bool readTitleName(u64 tid, NsApplicationControlData* ctrl, std::string& out, st
     actual = 0;
     const Result rc = nsGetApplicationControlData(NsApplicationControlSource_Storage, tid, ctrl, sizeof(*ctrl), &actual);
     std::string d;
-    if (R_SUCCEEDED(rc) && nameFrom(ctrl, out, d)) return true;
+    if (R_SUCCEEDED(rc) && nameFrom(ctrl, out, d, english)) return true;
     std::snprintf(buf, sizeof(buf), "call 1: 0x%X, %llu bytes", rc, static_cast<unsigned long long>(actual));
     diag += (diag.empty() ? "" : "; ") + std::string(buf) + (R_SUCCEEDED(rc) ? ", " + d : "");
     return false;
@@ -240,7 +248,8 @@ void scanInstalledTitles(std::vector<GameTarget>& out_targets, std::string& out_
 
             std::string title_name = tid_str;
             std::string name_diag;
-            if (!readTitleName(tid, ctrl.get(), title_name, name_diag)) {
+            std::string english_name;
+            if (!readTitleName(tid, ctrl.get(), title_name, name_diag, &english_name)) {
                 applog::write("title %s: no readable name in its control data (%s)", tid_str.c_str(), name_diag.c_str());
             }
 
@@ -268,6 +277,7 @@ void scanInstalledTitles(std::vector<GameTarget>& out_targets, std::string& out_
             t.source_path = "title://" + tid_str;
             t.title_id = tid;
             t.title_name = title_name;
+            if (english_name != title_name) t.english_name = english_name;
             if (!main_path.empty()) {
                 t.resolved_main_path = main_path;     // a dumped main on the SD card wins
             } else {

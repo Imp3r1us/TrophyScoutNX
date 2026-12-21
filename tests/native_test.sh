@@ -27,7 +27,7 @@ $B/aarch64-none-elf-g++ -O2 -fPIC -march=armv8-a+crc+crypto -mtp=soft -specs=$L/
 /opt/devkitpro/tools/bin/elf2nso "$out/gm_runner.elf" "$out/gm/main.nso" >/dev/null
 cp "$out/gm/main.nso" "$out/gm_nowin/main.nso"
 python3 tests/make_test_gamewin.py "$out/gm/game.win"
-g++ -std=c++17 -O2 -Wall -Wextra -Isource tests/hook_cli.cpp source/hook.cpp source/gmvm.cpp source/json.cpp source/il2cpp.cpp source/analyzer.cpp \
+g++ -std=c++17 -O2 -Wall -Wextra -Isource tests/hook_cli.cpp source/hook.cpp source/level5.cpp source/gmvm.cpp source/json.cpp source/il2cpp.cpp source/analyzer.cpp \
     source/reflist.cpp source/nso.cpp -o "$out/hook_cli"
 fail=0
 "$out/hook_cli" "$out/num.nso" native "$out/num" FAKE fake > "$out/num.txt" 2>&1 || true

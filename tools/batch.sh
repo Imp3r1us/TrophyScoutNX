@@ -9,7 +9,7 @@ bin=${SCOUT_BATCH_BIN:-/tmp/tscout/scout_batch}
 mkdir -p "$(dirname "$bin")"
 version=$(sed -n 's/^APP_VERSION[[:space:]]*:=[[:space:]]*//p' Makefile | tr -d '\r')
 srcs="pc/scout_batch.cpp pc/batch.cpp pc/stages.cpp pc/report.cpp pc/discover.cpp pc/providers.cpp pc/saves.cpp \
-      source/nso.cpp source/analyzer.cpp source/engines.cpp source/romfs.cpp source/il2cpp.cpp source/hook.cpp source/gmvm.cpp \
+      source/nso.cpp source/analyzer.cpp source/engines.cpp source/romfs.cpp source/il2cpp.cpp source/hook.cpp source/level5.cpp source/gmvm.cpp \
       source/json.cpp source/reflist.cpp source/discovery.cpp source/observe.cpp"
 # Rebuild only when a source is newer than the binary.
 stale=1

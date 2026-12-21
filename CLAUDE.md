@@ -53,7 +53,8 @@ Console-only (libnx, not in the host tests): the `*_switch.cpp` files, `main.cpp
 `unrealReflection`, `ueAchievementEnums`, `ueRangeSites` · cave code `appendReport`, `appendMoved`, `pcRelative`,
 `planRam` · Unity `make`, `literalArgs`, `addReenable`, `addResync`, `setsFlagByParam`, `spareRoom` · patch room
 `codeRegions`, `placeHooks` · events/recording `parseEvents`, `makeEvents`, `eventScore`, `makeRecord` · GameMaker
-`makeGameMaker`, `gmVmRunner`, `makeGameMakerVM` · native `makeNative`, `sonyTrophy`, `demangleFirst` · TrophyNX list
+`makeGameMaker`, `gmVmRunner`, `makeGameMakerVM` · native `makeNative`, `sonyTrophy`, `demangleFirst` · Level-5
+32-bit `makeLevel5`, `level5Function`, `verifyLevel5` (rules and A32 cave in `level5.cpp`) · TrophyNX list
 `mergeList`, `unmergeList`, `writeFiles`, `install`, `uninstall` · `hook.txt` `infoText`, `parseInfo` · checks
 `verify`, `verifyImage`, `codeFacts` · update signatures `signHooks`, `retarget`.
 

@@ -9,6 +9,7 @@
 #include "memscreen.h"
 #include "reflist.h"
 #include "steam.h"
+#include "level5.h"
 #include "truetrophies.h"
 #include "update.h"
 #include "nso.h"
@@ -111,7 +112,8 @@ bool psnListWanted(const hook::Result& r, const Analysis& a) {
     return true;
 }
 
-void psnListFor(hook::Result& r, Analysis& a, const std::string& title, const std::string& tid) {
+void psnListFor(hook::Result& r, Analysis& a, const std::string& title, const std::string& tid,
+                const std::string& english = std::string()) {
     if (!psnListWanted(r, a)) return;
     truetrophies::Keys keys;
     if (r.by_name) {
@@ -120,7 +122,18 @@ void psnListFor(hook::Result& r, Analysis& a, const std::string& title, const st
         keys.from = a.gm_script.order_from;
     }
     std::string path, summary, why;
-    if (!truetrophies::fetchList(title, tid, r.achievements.size(), r.by_name ? &keys : nullptr, path, summary, why)) {
+    // Numbered: the highest trophy number + 1 (a Level-5 hook checks 1..33, the page has the Platinum 0 too).
+    size_t slots = r.achievements.size();
+    if (!r.by_name) {
+        for (const auto& ach : r.achievements) slots = std::max(slots, static_cast<size_t>(ach.value) + 1);
+    }
+    bool got_list = truetrophies::fetchList(title, tid, slots, r.by_name ? &keys : nullptr, path, summary, why);
+    if (!got_list && !english.empty() && english != title) {   // the console's language: TrueTrophies names it in English
+        std::string why2;
+        got_list = truetrophies::fetchList(english, tid, slots, r.by_name ? &keys : nullptr, path, summary, why2);
+        why += "; " + why2;
+    }
+    if (!got_list) {
         r.log.push_back("PlayStation list: " + why);
         applog::write("truetrophies: %s", why.c_str());
         return;
@@ -731,7 +744,9 @@ int main(int argc, char* argv[]) {
                                 if (!x.id.empty()) ids.push_back(x.id);
                             }
                             for (const auto& x : last_analysis.achievement_ids) ids.push_back(x.text);
-                            last_hook = hook::makeNative(work_nso, ids);
+                            // A 32-bit Level-5 main with built-in trophy rules: the PlayStation conditions put back.
+                            last_hook = level5::builtinRules(draft_id).empty() ? hook::makeNative(work_nso, ids)
+                                                                               : hook::makeLevel5(work_nso, draft_id);
                             if (!events_why.empty()) last_hook.log.push_back("events file: " + events_why);
                             recordingInstead(last_hook, work_nso, std::vector<u8>());
                         } else if (record) {
@@ -772,7 +787,7 @@ int main(int argc, char* argv[]) {
                                                     "PlayStation list from TrueTrophies", 0.9, keywords.size(), applet_mode);
                             psnListFor(last_hook, last_analysis,
                                        active_target.title_name.empty() ? active_target.display_name : active_target.title_name,
-                                       draft_id);
+                                       draft_id, active_target.english_name);
                         }
                         if (!last_analysis.reference.empty() && !last_hook.achievements.empty()) {
                             size_t named = 0;
