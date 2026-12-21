@@ -10,6 +10,7 @@ from unicorn import *
 from unicorn.arm64_const import *
 D = sys.argv[1]
 REP, CAVE, COUNTER, BACK = 0x266A4D0, 0x266A5D0, 0x3CA3480, 0x364624
+CAVE_PAGE = 0x266BFE0   # gmvmpage.bin's cave
 STATUS, STATE, RESYNC, MARK = 0x3CA34C0, 0x3CA3500, 0x1000000, 0x3C00000
 STACK, TLS, OBJ = 0x3E00000, 0x3F00000, 0x3D00000
 fails = 0
@@ -26,11 +27,12 @@ def load(name): return open(D + "/" + name, "rb").read()
 
 class Game:
     """One process: memory survives between calls (the bits, the status words, the resync's state)."""
-    def __init__(self, cave_file, rep_file="rep.bin", extra=()):
+    def __init__(self, cave_file, rep_file="rep.bin", extra=(), cave=CAVE):
         self.mu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
         self.mu.mem_map(0, 0x4000000, UC_PROT_ALL)
         self.mu.mem_write(REP, load(rep_file))
-        self.mu.mem_write(CAVE, load(cave_file))
+        self.cave = cave
+        self.mu.mem_write(cave, load(cave_file))
         for at, data in extra: self.mu.mem_write(at, data)
         self.port = False
         self.svcs, self.msg = [], {}
@@ -69,7 +71,7 @@ class Game:
         mu.reg_write(UC_ARM64_REG_SP, STACK)
         mu.reg_write(UC_ARM64_REG_NZCV, nzcv)
         mu.reg_write(UC_ARM64_REG_TPIDRRO_EL0, TLS)
-        mu.emu_start(CAVE, BACK, count=5000)
+        mu.emu_start(self.cave, BACK, count=5000)
         rd = lambda i: mu.reg_read(UC_ARM64_REG_X0 + i)
         return dict(pc=mu.reg_read(UC_ARM64_REG_PC), svcs=list(self.svcs), msg=dict(self.msg),
                     same=all(rd(i) == regs[i] for i in range(9)),   # x8 too: a method's indirect result
@@ -216,11 +218,12 @@ def scripts(index):   # the runner's script array, loaded: [GOT] -> object, [obj
 g = Game("gmyyc.bin", extra=GMSTR + [(OBJ + 0x4800, struct.pack("<Q", RV[0]))])
 strcheck("GameMaker YYC 'ACH_B'", g, g.call({3: 1, 4: OBJ + 0x4800}, port=True), 1, [0x1F, 0x21, 0x16], name="ACH_B")
 strcheck("GameMaker YYC, argc 0", g, g.call({3: 0, 4: OBJ + 0x4800}, port=True), 1, [])
-for f, index in (("gmvm.bin", 5), ("gmvmbig.bin", 5000)):
-    tag = f"GameMaker VM (script {index})"
-    g = Game(f, extra=GMSTR)   # not loaded yet: the GOT slot is 0
+# gmvmpage.bin: the cave 0x20 bytes before a page end, so its counter adrp (after the VM check) is on the next page
+for f, index, at in (("gmvm.bin", 5, CAVE), ("gmvmbig.bin", 5000, CAVE), ("gmvmpage.bin", 5, CAVE_PAGE)):
+    tag = f"GameMaker VM (script {index}{', cave at a page end' if at != CAVE else ''})"
+    g = Game(f, extra=GMSTR, cave=at)   # not loaded yet: the GOT slot is 0
     strcheck(f"{tag}, scripts not loaded", g, g.call({0: SCRIPT, 1: 1, 2: RV[0]}, port=True), None, [])
-    g = Game(f, extra=GMSTR + scripts(index))
+    g = Game(f, extra=GMSTR + scripts(index), cave=at)
     strcheck(f"{tag}, another script", g, g.call({0: SCRIPT + 0x100, 1: 1, 2: RV[0]}, port=True), None, [])
     check(g.u32(COUNTER) == 0, f"{tag}: other scripts aren't counted")
     strcheck(f"{tag}, argc 0", g, g.call({0: SCRIPT, 1: 0, 2: RV[0]}, port=True), None, [])
