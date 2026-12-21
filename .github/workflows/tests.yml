@@ -1,0 +1,30 @@
+name: Tests
+
+# Builds TrophyScout.nro and runs the host tests (tests/run.sh) on every push and pull request, so a broken build or
+# test is seen before a release. Releases themselves are made by release.yml.
+
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkita64:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the .nro
+        run: make -j3
+      - name: Emulator for the hook-code checks (optional; report_emu is skipped without it)
+        run: pip3 install --break-system-packages unicorn || pip3 install unicorn || true
+      - name: Host tests
+        run: sh tests/run.sh

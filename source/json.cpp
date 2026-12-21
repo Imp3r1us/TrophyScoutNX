@@ -144,10 +144,16 @@ struct Parser {
                 if (!hex4(cp)) return false;
                 if (cp >= 0xD800 && cp < 0xDC00 && at + 6 <= in.size() && in[at] == '\\' && in[at + 1] == 'u') {
                     at += 2;
-                    unsigned lo;
+                    unsigned lo = 0;
                     if (!hex4(lo)) return false;
-                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                    if (lo >= 0xDC00 && lo < 0xE000) {
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                    } else {   // a high surrogate not followed by a low one: keep the second escape as it is
+                        utf8(o, 0xFFFD);
+                        cp = lo;
+                    }
                 }
+                if (cp >= 0xD800 && cp < 0xE000) cp = 0xFFFD;   // lone surrogate: not valid UTF-8
                 utf8(o, cp);
                 break;
             }

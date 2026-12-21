@@ -468,12 +468,24 @@ int runMemsearchTests(const std::string& tmp) {
 
     // On the "SD card": the list, then its .bak.
     const std::string sd = tmp + "/ms_sd";
-    MCHECK(writeRule(sd, "010017A0128C4000", "JoJo", online, r, what, why));
     const std::string list = sd + "/switch/TrophyNX/games/010017A0128C4000.json";
+    std::remove(list.c_str());   // left by an earlier run in the same folder
+    std::remove((list + ".bak").c_str());
+    MCHECK(writeRule(sd, "010017A0128C4000", "JoJo", online, r, what, why));
     const std::string first = slurp(list);
     MCHECK(!first.empty() && slurp(list + ".bak").empty());
     MCHECK(writeRule(sd, "010017A0128C4000", "JoJo", collector, r, what, why));
     MCHECK(slurp(list + ".bak") == first && slurp(list).find("Collector") != std::string::npos);
+
+    // JSON \u escapes: a pair is one code point; a high surrogate before another escape keeps that escape.
+    {
+        json::Value j;
+        std::string w;
+        MCHECK(json::parse("[\"\\ud83d\\ude00\", \"\\ud800\\u0041\", \"\\udc00\"]", j, w) && j.items.size() == 3);
+        MCHECK(j.items[0].s == "\xF0\x9F\x98\x80");
+        MCHECK(j.items[1].s == "\xEF\xBF\xBD" "A");
+        MCHECK(j.items[2].s == "\xEF\xBF\xBD");
+    }
 
     for (const char* f : {"/ms_c1.bin", "/ms_c2.bin", "/ms_c3.bin", "/ms_snap.bin"}) std::remove((tmp + f).c_str());
     if (g_fail == 0) std::printf("memsearch: all tests passed\n");
