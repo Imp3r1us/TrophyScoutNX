@@ -528,6 +528,16 @@ void scanGameFiles(const GameFiles& gf, Analysis& a, const std::function<void(do
                                      " strings" + (why.empty() ? "" : " (" + why + ")"));
         const std::string where = "romfs:" + f.path;
         for (const auto& s : strs) col.onString(s, where, 0, 0);
+        // Bytecode: the game's own unlock script and the ids its calls pass (the VM runner's hook needs them).
+        if (a.gm_script.index < 0) {
+            if (progress) progress(0.47, "GameMaker: reading the scripts of " + baseName(f.path));
+            a.gm_script = gmvm::findUnlockScript(f.size, [&](u64 off, void* buf, size_t n) { return gf.read(f, off, buf, n); });
+            a.game_files_notes.push_back(
+                "GameMaker " + baseName(f.path) + " scripts: " +
+                (a.gm_script.found() ? a.gm_script.name + " (script " + std::to_string(a.gm_script.index) + ") called with " +
+                                           std::to_string(a.gm_script.ids.size()) + " ids"
+                                     : a.gm_script.why));
+        }
     }
 
     // 4. Godot packs

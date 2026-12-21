@@ -91,8 +91,28 @@ int main(int argc, char** argv) {
             if (!e.id.empty()) ids.push_back(e.id);
         }
     }
+    // GameMaker bytecode games: game.win (or data.win) next to main, read for the unlock script and its ids.
+    gmvm::Script vm;
+    bool have_vm = false;
+    if (a2 == "gamemaker") {
+        std::string dir = argv[1];
+        const size_t slash = dir.find_last_of('/');
+        dir = slash == std::string::npos ? std::string(".") : dir.substr(0, slash);
+        for (const char* w : {"/game.win", "/data.win"}) {
+            FILE* gp = std::fopen((dir + w).c_str(), "rb");
+            if (!gp) continue;
+            fseeko(gp, 0, SEEK_END);
+            const u64 size = static_cast<u64>(ftello(gp));
+            vm = gmvm::findUnlockScript(size, [&](u64 off, void* buf, size_t n) {
+                return fseeko(gp, static_cast<off_t>(off), SEEK_SET) == 0 && std::fread(buf, 1, n, gp) == n;
+            });
+            std::fclose(gp);
+            have_vm = true;
+            break;
+        }
+    }
     hook::Result r = a2.rfind("record", 0) == 0 ? hook::makeRecord(argv[1], m)
-                     : a2 == "gamemaker" ? hook::makeGameMaker(argv[1], ids)
+                     : a2 == "gamemaker" ? hook::makeGameMaker(argv[1], ids, have_vm ? &vm : nullptr)
                      : a2 == "native"    ? hook::makeNative(argv[1], ids)
                      : events.empty() ? hook::make(argv[1], m, ids)
                                       : hook::makeEvents(argv[1], events, m);

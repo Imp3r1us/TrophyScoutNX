@@ -22,7 +22,7 @@ CORPUS=${1:?usage: corpus.sh <corpus dir> [--update]}
 UPDATE=$2
 BIN=/tmp/corpus_hookcli
 OUT=/tmp/corpus_out
-g++ -std=gnu++17 -O2 -Isource tests/hook_cli.cpp source/hook.cpp source/il2cpp.cpp source/analyzer.cpp source/nso.cpp \
+g++ -std=gnu++17 -O2 -Isource tests/hook_cli.cpp source/hook.cpp source/gmvm.cpp source/il2cpp.cpp source/analyzer.cpp source/nso.cpp \
     source/scanner.cpp source/engines.cpp source/romfs.cpp source/json.cpp source/reflist.cpp -o "$BIN"
 mkdir -p "$OUT"
 RESULTS=/tmp/corpus_results.txt

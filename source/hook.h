@@ -15,6 +15,7 @@
 //  - patch: per method, its first instruction becomes a branch to a code cave that sets the bit, replays that
 //    instruction and branches back. Methods starting with a PC-relative instruction are left out.
 // Portable (no libnx): the console app and tests/hook_cli.cpp use it.
+#include "gmvm.h"
 #include "il2cpp.h"
 #include "types.h"
 
@@ -184,7 +185,17 @@ Result makeEvents(const std::string& main_nso, const std::vector<EventSpec>& eve
 Result makeRecord(const std::string& main_nso, const std::vector<u8>& metadata = std::vector<u8>());
 // GameMaker without an events file: the game's own achievement script hooked by name when there is one
 // (trigger_steam_achievement("ACH_CAT"): the string's FNV-1a looked up in the names' table), else recording.
-Result makeGameMaker(const std::string& main_nso, const std::vector<std::string>& string_ids);
+// Bytecode games (no gml_ table in main: YoYo's VM runner) need `vm`, the script found in game.win
+// (gmvm::findUnlockScript): the runner's script entry is hooked and fires for that script only.
+Result makeGameMaker(const std::string& main_nso, const std::vector<std::string>& string_ids,
+                     const gmvm::Script* vm = nullptr);
+// The VM runner's places (main offsets): Script_Data's table pointer (a GOT slot, the array at +array_off), and
+// the function DoCall tail-calls with (CScript*, argc, RValue* args): every script the bytecode calls.
+struct GmVmRunner {
+    u64 script_data = 0, got = 0, entry = 0;
+    u32 array_off = 0;
+};
+bool gmVmRunner(const std::string& main_nso, GmVmRunner& out, std::string& why);
 u32 bytesHash(const std::string& s);   // FNV-1a over the bytes (GameMaker strings)
 
 // Any engine, when the others found nothing: (1) exported C++ symbols that unlock (Achievements::Unlock(int),
@@ -219,8 +230,14 @@ void addCheck(Result& r, const std::string& name, bool ok, const std::string& de
 void summarize(Result& r);
 
 // Exposed for the tests.
+// vm (bytecode runner): first checks x0 == scripts[index] (loaded through the GOT slot: [[got] + array_off] +
+// index * 8), then args = x2 (the RValues themselves) and argc = w1; without vm, YYC's x3 argc, x4 RValue** args.
+struct GmVmCall {
+    u64 got = 0;
+    u32 array_off = 0, index = 0;
+};
 std::vector<u32> gmStringCaveCode(u64 cave, u64 counter, u64 bits, const std::vector<u32>& table, u32 displaced, u64 back,
-                                  u64 report = 0);
+                                  u64 report = 0, const GmVmCall* vm = nullptr);
 std::vector<u32> recordCaveCode(u64 cave, u64 slot, u32 displaced, u64 back);
 // The resync trigger's cave (see addResync): u32 runs at state, running at state + 4, calls started at state + 8.
 std::vector<u32> resyncCave(u64 cave, u64 state, u64 resync, const std::vector<u32>& moves, u32 displaced, u64 back);

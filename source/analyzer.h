@@ -6,6 +6,7 @@
 // The result becomes a report and a draft list in TrophyNX's game format (to review, never ready-made).
 // Portable: no libnx, so tests/host_test.cpp runs it on a PC.
 
+#include "gmvm.h"
 #include "nso.h"
 
 #include <functional>
@@ -88,6 +89,7 @@ struct Analysis {
 
     std::vector<std::string> game_files;          // game files worth a look (achievement / save / stats names)
     std::vector<std::string> game_files_notes;    // what was read from the game's files, or why not
+    gmvm::Script gm_script;                       // GameMaker bytecode: the unlock script in game.win
 
     u64 strings_seen = 0;
     size_t symbols_total = 0;

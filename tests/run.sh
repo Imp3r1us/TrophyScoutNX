@@ -4,10 +4,12 @@
 set -e
 out=$(mktemp -d)
 python3 tests/make_test_nso.py "$out/test.nso"
+python3 tests/make_test_gamewin.py "$out/game.win"
+python3 tests/make_test_gamewin.py "$out/game14.win" 14
 g++ -std=gnu++17 -fno-exceptions -fno-rtti -Wall -Wextra -O1 -Isource \
-    tests/host_test.cpp tests/nca_test.cpp tests/engines_test.cpp tests/hook_test.cpp tests/reflist_test.cpp tests/steam_test.cpp tests/update_test.cpp tests/memsearch_test.cpp tests/il2cpp_test.cpp tests/discovery_test.cpp tests/crypto_host.cpp \
+    tests/host_test.cpp tests/nca_test.cpp tests/engines_test.cpp tests/hook_test.cpp tests/reflist_test.cpp tests/steam_test.cpp tests/update_test.cpp tests/memsearch_test.cpp tests/il2cpp_test.cpp tests/discovery_test.cpp tests/gmvm_test.cpp tests/crypto_host.cpp \
     source/nso.cpp source/scanner.cpp source/analyzer.cpp source/keys.cpp source/nca.cpp \
-    source/romfs.cpp source/engines.cpp source/il2cpp.cpp source/hook.cpp source/json.cpp source/reflist.cpp source/steam.cpp source/update.cpp source/memsearch.cpp source/discovery.cpp source/observe.cpp -o "$out/host_test"
+    source/romfs.cpp source/engines.cpp source/il2cpp.cpp source/hook.cpp source/gmvm.cpp source/json.cpp source/reflist.cpp source/steam.cpp source/update.cpp source/memsearch.cpp source/discovery.cpp source/observe.cpp -o "$out/host_test"
 "$out/host_test" "$out"
 
 # NACP names ([21.0.0+] Deflate-compressed titles): zlib's header from the Switch portlibs, the host's libz.
@@ -18,7 +20,7 @@ g++ -std=gnu++17 -Wall -Wextra -O1 -Isource -idirafter /opt/devkitpro/portlibs/s
 # PC batch pipeline (pc/, docs/BATCH.md): unit tests, then the real binary end to end on synthetic games.
 g++ -std=gnu++17 -fno-exceptions -fno-rtti -Wall -Wextra -O1 -Isource -Ipc \
     tests/batch_test.cpp pc/batch.cpp pc/stages.cpp pc/report.cpp pc/discover.cpp pc/providers.cpp pc/saves.cpp \
-    source/nso.cpp source/analyzer.cpp source/engines.cpp source/romfs.cpp source/il2cpp.cpp source/hook.cpp \
+    source/nso.cpp source/analyzer.cpp source/engines.cpp source/romfs.cpp source/il2cpp.cpp source/hook.cpp source/gmvm.cpp \
     source/json.cpp source/reflist.cpp source/discovery.cpp source/observe.cpp -o "$out/batch_test"
 "$out/batch_test" "$out" "$out/test.nso"
 python3 tests/make_batch_fixture.py "$out/test.nso" "$out/fx"
@@ -31,7 +33,7 @@ python3 tests/fetch_list_test.py
 # Hook code (0.15.20+) run in an emulator: the direct report with and without TrophyNX's port, the 0x10801 latch,
 # the string caves and the resync trigger. Needs the Python "unicorn" package (pip install unicorn); skipped without
 # it. A failure fails the run (its FAIL lines shown).
-g++ -std=gnu++17 -O1 -Isource tests/report_emit.cpp source/hook.cpp source/il2cpp.cpp source/analyzer.cpp source/nso.cpp \
+g++ -std=gnu++17 -O1 -Isource tests/report_emit.cpp source/hook.cpp source/gmvm.cpp source/il2cpp.cpp source/analyzer.cpp source/nso.cpp \
     source/scanner.cpp source/engines.cpp source/romfs.cpp source/json.cpp source/reflist.cpp -o "$out/report_emit"
 "$out/report_emit" "$out"
 if python3 -c "import unicorn" 2>/dev/null; then

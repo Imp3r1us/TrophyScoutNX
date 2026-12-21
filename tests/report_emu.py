@@ -204,6 +204,35 @@ g = Game("cstr.bin", extra=CSTR)
 r = g.call({0: OBJ + 0x20C0}, port=True)
 check(r["pc"] == BACK and r["svcs"] == [] and g.bytes_at(COUNTER + 8, 1)[0] == 0, "C string not in the table: nothing set, nothing sent")
 
+# ---- GameMaker string caves: RValue {RefString* at +0, kind at +12 (1 = string)}, RefString {const char* at +0} ----
+GOT, GMOBJ, GMARR, SCRIPT = 0x3D03000, 0x3D03100, 0x3D03200, 0x5C0000
+def rvalue(at, kind, chars_at):   # the RValue at `at`, its RefString at +0x20
+    return [(at, struct.pack("<QII", at + 0x20, 0, kind)), (at + 0x20, struct.pack("<Q", chars_at))]
+RV = [OBJ + 0x4000 + 0x40 * i for i in range(4)]
+GMSTR = CSTR + rvalue(RV[0], 1, OBJ + 0x2040) + rvalue(RV[1], 1, OBJ + 0x20C0) + rvalue(RV[2], 0, OBJ + 0x2040)
+def scripts(index):   # the runner's script array, loaded: [GOT] -> object, [object + 8] -> array
+    return [(GOT, struct.pack("<Q", GMOBJ)), (GMOBJ + 8, struct.pack("<Q", GMARR)), (GMARR + 8 * index, struct.pack("<Q", SCRIPT))]
+# YYC: gml_Script_x(self, other, result, argc w3, args x4: RValue**)
+g = Game("gmyyc.bin", extra=GMSTR + [(OBJ + 0x4800, struct.pack("<Q", RV[0]))])
+strcheck("GameMaker YYC 'ACH_B'", g, g.call({3: 1, 4: OBJ + 0x4800}, port=True), 1, [0x1F, 0x21, 0x16], name="ACH_B")
+strcheck("GameMaker YYC, argc 0", g, g.call({3: 0, 4: OBJ + 0x4800}, port=True), 1, [])
+for f, index in (("gmvm.bin", 5), ("gmvmbig.bin", 5000)):
+    tag = f"GameMaker VM (script {index})"
+    g = Game(f, extra=GMSTR)   # not loaded yet: the GOT slot is 0
+    strcheck(f"{tag}, scripts not loaded", g, g.call({0: SCRIPT, 1: 1, 2: RV[0]}, port=True), None, [])
+    g = Game(f, extra=GMSTR + scripts(index))
+    strcheck(f"{tag}, another script", g, g.call({0: SCRIPT + 0x100, 1: 1, 2: RV[0]}, port=True), None, [])
+    check(g.u32(COUNTER) == 0, f"{tag}: other scripts aren't counted")
+    strcheck(f"{tag}, argc 0", g, g.call({0: SCRIPT, 1: 0, 2: RV[0]}, port=True), None, [])
+    strcheck(f"{tag}, a number, not a string", g, g.call({0: SCRIPT, 1: 1, 2: RV[2]}, port=True), None, [])
+    strcheck(f"{tag}, a name not in the table", g, g.call({0: SCRIPT, 1: 1, 2: RV[1]}, port=True), None, [])
+    r = g.call({0: SCRIPT, 1: 1, 2: RV[0]}, port=True)
+    strcheck(f"{tag}, 'ACH_B'", g, r, 1, [0x1F, 0x21, 0x16], name="ACH_B")
+    w = r["msg"].get("words", ())
+    check(len(w) == 11 and w[9] == COUNTER + 8 and w[10] == 2, f"{tag}: report offset main+{COUNTER + 8:X}, mask 0x2")
+    strcheck(f"{tag}, 'ACH_B' again: no report", g, g.call({0: SCRIPT, 1: 1, 2: RV[0]}, port=True), 1, [])
+    check(g.u32(COUNTER) == 5, f"{tag}: only this script's calls are counted (5)")
+
 # ---- the resync trigger ------------------------------------------------------------------------------------------
 # The test resync: counts its calls at MARK, keeps x0 (its argument) at MARK + 8, then clobbers x0-x17 and the flags
 # (a callee may) and returns. "crash" mode: an svc that stops the emulator, like a crash inside the resync.

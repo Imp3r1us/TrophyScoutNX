@@ -20,7 +20,14 @@ for v in queue direct dead; do
         tests/native/sony_game.cpp -L$L/lib -lnx -o "$out/sony_$v.elf"
     /opt/devkitpro/tools/bin/elf2nso "$out/sony_$v.elf" "$out/sony_$v.nso" >/dev/null
 done
-g++ -std=c++17 -O2 -Wall -Wextra -Isource tests/hook_cli.cpp source/hook.cpp source/json.cpp source/il2cpp.cpp source/analyzer.cpp \
+# A YoYo VM runner (GameMaker bytecode games): -fPIC, so its globals go through the GOT like the real runner's.
+mkdir -p "$out/gm" "$out/gm_nowin"
+$B/aarch64-none-elf-g++ -O2 -fPIC -march=armv8-a+crc+crypto -mtp=soft -specs=$L/switch.specs -I$L/include \
+    tests/native/gm_runner.cpp -L$L/lib -lnx -o "$out/gm_runner.elf"
+/opt/devkitpro/tools/bin/elf2nso "$out/gm_runner.elf" "$out/gm/main.nso" >/dev/null
+cp "$out/gm/main.nso" "$out/gm_nowin/main.nso"
+python3 tests/make_test_gamewin.py "$out/gm/game.win"
+g++ -std=c++17 -O2 -Wall -Wextra -Isource tests/hook_cli.cpp source/hook.cpp source/gmvm.cpp source/json.cpp source/il2cpp.cpp source/analyzer.cpp \
     source/reflist.cpp source/nso.cpp -o "$out/hook_cli"
 fail=0
 "$out/hook_cli" "$out/num.nso" native "$out/num" FAKE fake > "$out/num.txt" 2>&1 || true
@@ -61,6 +68,17 @@ for want in "left out sceNpTrophyUnlockTrophy stub at main+.*: disabled on Switc
     grep -q "$want" "$out/sony_dead.txt" || { echo "FAIL (sony dead): $want"; cat "$out/sony_dead.txt"; fail=1; }
 done
 ! grep -qi "atrophy\|^hook \|Trophy unlocked" "$out/sony_dead.txt" || { echo "FAIL (sony dead): hooked, or a look-alike string taken as a seed"; cat "$out/sony_dead.txt"; fail=1; }
+# GameMaker bytecode: game.win's trophy_unlock (script 2) hooked at the runner's script entry, found from DoCall.
+"$out/hook_cli" "$out/gm/main.nso" gamemaker "$out/gm/out" FAKE fake > "$out/gm.txt" 2>&1 || true
+for want in "game.win: left out script achievement_get_state" \
+            "game.win: script trophy_unlock (number 2): 3 call(s) with a string, 2 id(s)" \
+            "VM runner: Script_Data at main+.* (scripts through the GOT slot main+.*, array at +8), script entry at main+" \
+            "hooked trophy_unlock (script 2, bytecode 16) by name: 2 names from 3 call site(s) in game.win" \
+            "check patch structure: ok" "^hook gml_Script_trophy_unlock(name) via the VM's script entry at"; do
+    grep -q "$want" "$out/gm.txt" || { echo "FAIL (gamemaker vm): $want"; cat "$out/gm.txt"; fail=1; }
+done
+"$out/hook_cli" "$out/gm_nowin/main.nso" gamemaker "$out/gm_nowin/out" FAKE fake > "$out/gm_nowin.txt" 2>&1 || true
+grep -q "bytecode games need game.win's scripts" "$out/gm_nowin.txt" || { echo "FAIL (gamemaker vm): no game.win"; cat "$out/gm_nowin.txt"; fail=1; }
 # SHOW=1: print the Sony logs too
 [ -n "$SHOW" ] && grep -h -E "seed|Sony|stub|candidate|left out|fallback|^hook|no hook|slots" "$out"/sony_*.txt
 [ $fail = 0 ] && echo "native: all checks passed"

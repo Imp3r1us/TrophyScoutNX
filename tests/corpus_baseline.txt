@@ -39,6 +39,9 @@
 01007B5017A12000|list|app|hook: 50 names (Unreal FName)|0x28A30C8 w2
 01007B5017A12000|list|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
 01007B5017A12000|nolist|record|hook: 92 functions|OnPlayerNotifyProgressionRewardUnlocked,CreateProxyObjectForInAppPurchaseRestore...
+010080B00AD66000|nolist|app|hook: 29 names (GameMaker string)|0x1476D0 w2
+010080B00AD66000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
+010080B00AD66000|nolist|record|none|nothing to record (no native functions named like events) or no free memory after .bss
 010081B01777C000|nolist|app|hook: 64 System.Int32 trophyID|0x4479C30 w1
 010081B01777C000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
 010081B01777C000|nolist|record|hook: 323 functions|Game.Logic.QuestJudge.judgeBossDefeatTimeAttack,nn.ec.PurchasedEvent.PopPurchasedItemInfo...

@@ -682,7 +682,7 @@ int main(int argc, char* argv[]) {
                                 if (!x.id.empty()) ids.push_back(x.id);
                             }
                             for (const auto& x : last_analysis.achievement_ids) ids.push_back(x.text);
-                            last_hook = events_text.empty() ? hook::makeGameMaker(work_nso, ids)
+                            last_hook = events_text.empty() ? hook::makeGameMaker(work_nso, ids, &last_analysis.gm_script)
                                                                 : hook::makeRecord(work_nso, event_metadata);
                         } else {
                             last_hook = hook::makeEvents(work_nso, events, event_metadata);
