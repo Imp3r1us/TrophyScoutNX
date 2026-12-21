@@ -240,6 +240,19 @@ int runHookTests() {
         HCHECK(back.find("\"x\": [1, 2, \"\xC3\xA9\\n\"]") != std::string::npos);
         // A list made by the hook alone goes away.
         HCHECK(hook::unmergeList(list, back, remove_file, why) && remove_file);
+        // A list made from Steam: its "steam" API name is the hook's id, though id and name differ. Matched, not
+        // added a second time.
+        {
+            hook::Result s = r;
+            s.achievements = {{"ACH_MOON_CLOAK_1", 3, "", "", false}, {"ACH_OTHER", 4, "", "", false}};
+            const std::string steam_list =
+                "{ \"achievements\": [ { \"id\": \"cloak\", \"name\": \"Loophole Maneuvers\", \"steam\": \"ACH_MOON_CLOAK_1\","
+                " \"rule\": { \"type\": \"flag\", \"path\": \"moon/1\" } }, { \"id\": \"empty\", \"name\": \"X\", \"steam\": \"\" } ] }";
+            HCHECK(hook::mergeList(steam_list, s, "01002E700C366000", "COCOON", merged, st, why));
+            HCHECK(st.beside == 1 && st.added == 1 && st.filled == 0);
+            HCHECK(merged.find("ach_moon_cloak_1") == std::string::npos && merged.find("\"_hook_rule\"") != std::string::npos);
+            HCHECK(hook::unmergeList(merged, back, remove_file, why) && back.find("_hook") == std::string::npos);
+        }
         // Not JSON: refused, the file stays as it is.
         HCHECK(!hook::mergeList("{ \"achievements\": [ }", r, "01002E700C366000", "COCOON", merged, st, why));
     }

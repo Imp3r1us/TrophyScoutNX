@@ -1,11 +1,11 @@
-# Console test checklist (TrophyScout 0.16.13)
+# Console test checklist (TrophyScout 0.16.14)
 
 Everything below was built and checked on the PC (corpus table, emulator) but never run in a game. One pass on the
 Switch turns each line into a yes or a no. Tick the box, and note the result beside it.
 
 ## Before starting
 
-- [ ] TrophyScout **0.16.13** NRO on the SD (`sdmc:/switch/TrophyScout.nro`).
+- [ ] TrophyScout **0.16.14** NRO on the SD (`sdmc:/switch/TrophyScout.nro`).
 - [ ] TrophyNX **0.38.1 or later** with its live module (0.33.1 or later). Older versions don't read `_hook_rule` and
       let a hook-only list hide the game's own list.
 - [ ] Atmosphère's cheat service on (the `-` check reads memory through it).
@@ -101,6 +101,12 @@ SUPERHOT gets 0x10801 (no session left) and still unlocks through memory. Check 
       0xA3C91014 (not in the list)`: that is `subway`, now in the table through the built-in id map. It should be
       recorded.
 
+## 10. Hook into a Steam-made list (0.16.14)
+
+- [ ] A game whose list on the SD (`switch/TrophyNX/games/<TID>.json`) was made from Steam (entries carry `"steam"`):
+      install its hook (Y twice). Each achievement appears once in TrophyNX, with `_hook_rule` beside its own rule,
+      not a second copy named after the internal id.
+
 ## Results
 
 | # | Game | Result | Notes |
@@ -120,3 +126,4 @@ SUPERHOT gets 0x10801 (no session left) and still unlocks through memory. Check 
 | 8 | TrueTrophies list (P4G) | | |
 | 9 | Complete title.keys | | |
 | 9 | SUPERHOT subway | | |
+| 10 | Steam-made list, no duplicates | | |
