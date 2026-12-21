@@ -203,7 +203,7 @@ u32 bytesHash(const std::string& s);   // FNV-1a over the bytes (GameMaker strin
 // UTF-16 strings in main and the one function they are passed to. A number sets that bit, a name its own bit.
 // Functions nothing calls on Switch are left out.
 Result makeNative(const std::string& main_nso, const std::vector<std::string>& string_ids);
-// Name rules shared by every engine (recording, spare room, the native search). See docs/AI_BRIEF.md.
+// Name rules shared by every engine (recording, spare room, the native search). See docs/HOOK_FINDERS.md (recording, events).
 int eventScore(const std::string& name);          // > 0: sounds like a moment worth an achievement (BossKilled)
 bool libraryScope(const std::string& scope);      // third-party library code (FMOD, Wwise, Newtonsoft...)
 bool queryName(const std::string& name);          // asks rather than does (IsUnlocked, GetAchievement)

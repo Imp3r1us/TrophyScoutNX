@@ -21,3 +21,6 @@ lists/
 
 # Python bytecode (tests import tools/)
 __pycache__/
+
+# Claude Code: personal settings stay local (shared agents in .claude/agents/ are committed)
+.claude/settings.local.json

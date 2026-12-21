@@ -1,8 +1,11 @@
 #!/bin/sh
 # Host tests: builds the portable sources with g++ and runs them on a synthetic NSO.
 # From the project root:  docker run --rm -v "$PWD":/src -w /src devkitpro/devkita64 sh tests/run.sh
+# Also runs on a plain Linux host with g++, python3 and zlib (no devkitpro): the libnx end-to-end check is then skipped.
+# OUT=<dir> keeps the outputs there (default: a new temporary folder).
 set -e
-out=$(mktemp -d)
+out=${OUT:-$(mktemp -d)}
+mkdir -p "$out"
 python3 tests/make_test_nso.py "$out/test.nso"
 python3 tests/make_test_gamewin.py "$out/game.win"
 python3 tests/make_test_gamewin.py "$out/game14.win" 14
@@ -13,8 +16,10 @@ g++ -std=gnu++17 -fno-exceptions -fno-rtti -Wall -Wextra -O1 -Isource \
 "$out/host_test" "$out"
 
 # NACP names ([21.0.0+] Deflate-compressed titles): zlib's header from the Switch portlibs, the host's libz.
-g++ -std=gnu++17 -Wall -Wextra -O1 -Isource -idirafter /opt/devkitpro/portlibs/switch/include \
-    tests/nacp_test.cpp source/nacp_title.cpp /usr/lib/x86_64-linux-gnu/libz.so.1 -o "$out/nacp_test"
+if [ -f /usr/include/zlib.h ]; then zinc=; zlib=-lz
+else zinc="-idirafter /opt/devkitpro/portlibs/switch/include"; zlib=/usr/lib/x86_64-linux-gnu/libz.so.1; fi
+g++ -std=gnu++17 -Wall -Wextra -O1 -Isource $zinc \
+    tests/nacp_test.cpp source/nacp_title.cpp $zlib -o "$out/nacp_test"
 "$out/nacp_test"
 
 # PC batch pipeline (pc/, docs/BATCH.md): unit tests, then the real binary end to end on synthetic games.
@@ -41,8 +46,9 @@ if python3 -c "import unicorn" 2>/dev/null; then
     else grep -v '^ok' "$out/report_emu.txt"; exit 1; fi
 else echo "report_emu: skipped (pip install unicorn to run it)"; fi
 
-# Native (any engine) hook finder, end to end on a tiny libnx program.
-sh tests/native_test.sh
+# Native (any engine) hook finder, end to end on a tiny libnx program (needs devkitA64 + libnx).
+if [ -x /opt/devkitpro/devkitA64/bin/aarch64-none-elf-g++ ]; then sh tests/native_test.sh
+else echo "native_test: skipped (no devkitA64)"; fi
 
 # All-games hook table (tests/corpus.sh): only when a corpus of real games is mounted at /corpus
 # (docker run ... -v <corpus>:/corpus). A game that hooked in tests/corpus_baseline.txt and no longer does fails.
