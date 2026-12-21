@@ -116,26 +116,74 @@ bool prepare(const Source& src, const KeySet& ks, const TicketLookup& ticket, u8
 
     // 2. Section key.
     if (has_rights) {
+        // Title keys come encrypted with titlekek_XX, in the ticket and in title.keys alike (Lockpick_RCM and hactool
+        // write the ticket's field). Candidates, in order: title.keys decrypted, the ticket decrypted, title.keys as
+        // is (a tool that wrote decrypted keys). The first one under which the ExeFS reads "PFS0" is kept; with no
+        // ExeFS to try it on, the first one.
         const std::string rid = keys::hexOf(rights_id, 16);
-        auto it = ks.title_keys.find(rid);
-        if (it != ks.title_keys.end()) {
-            std::memcpy(ctr_key, it->second.data(), 16);
-            note("  nca: title key from title.keys");
-        } else {
-            u8 enc[16];
-            std::string twhy;
-            if (!ticket || !ticket(rights_id, enc, twhy)) {
-                why = "no title key for rights id " + rid + ": " + (twhy.empty() ? "no ticket" : twhy) +
-                      ". Dump title.keys with Lockpick_RCM";
-                return false;
-            }
+        struct Candidate {
+            u8 key[16];
+            std::string from;
+        };
+        std::vector<Candidate> cands;
+        std::string missing;   // why a candidate couldn't be made
+        auto withTitlekek = [&](const u8 enc[16], const std::string& from) {
             if (!ks.has_titlekek[key_idx]) {
-                why = str("titlekek_%02llx missing from prod.keys: dump a complete prod.keys with an up-to-date Lockpick_RCM", key_idx);
-                return false;
+                missing = str("titlekek_%02llx missing from prod.keys: dump a complete prod.keys with an up-to-date Lockpick_RCM",
+                              key_idx);
+                return;
             }
-            crypto::aesEcbDecryptBlock(ks.titlekek[key_idx].data(), enc, ctr_key);
-            note(str("  nca: title key from the ticket, titlekek_%02llx", key_idx));
+            Candidate c;
+            crypto::aesEcbDecryptBlock(ks.titlekek[key_idx].data(), enc, c.key);
+            c.from = from + str(", titlekek_%02llx", key_idx);
+            cands.push_back(c);
+        };
+        auto it = ks.title_keys.find(rid);
+        if (it != ks.title_keys.end()) withTitlekek(it->second.data(), "title.keys");
+        u8 enc[16];
+        std::string twhy;
+        if (ticket && ticket(rights_id, enc, twhy)) withTitlekek(enc, "the ticket");
+        if (it != ks.title_keys.end()) {
+            Candidate c;
+            std::memcpy(c.key, it->second.data(), 16);
+            c.from = "title.keys, used as is";
+            cands.push_back(c);
         }
+        if (cands.empty()) {
+            why = !missing.empty() ? missing
+                                   : "no title key for rights id " + rid + ": " + (twhy.empty() ? "no ticket" : twhy) +
+                                         ". Dump title.keys with Lockpick_RCM";
+            return false;
+        }
+        size_t pick = 0;
+        bool tried = false;
+        for (int i = 0; i < 4 && !tried; ++i) {   // the ExeFS: a CTR-encrypted PFS0 section
+            const u8* entry = hdr + 0x240 + i * 0x10;
+            const u8* fsh = hdr + 0x400 + i * 0x200;
+            Section sec;
+            sec.start = static_cast<u64>(rd32(entry)) * kMediaUnit;
+            sec.end = static_cast<u64>(rd32(entry + 4)) * kMediaUnit;
+            sec.enc_type = fsh[4];
+            const u64 pfs = sec.start + rd64(fsh + 0x40);
+            if (fsh[2] != 1 || sec.enc_type != 3 || sec.end <= sec.start || pfs + 0x10 > sec.end || sec.end > src.size)
+                continue;
+            for (int j = 0; j < 8; ++j) sec.ctr_high[j] = fsh[0x140 + 7 - j];
+            tried = true;
+            pick = cands.size();
+            for (size_t k = 0; k < cands.size() && pick == cands.size(); ++k) {
+                SectionReader rd(src, sec, cands[k].key);
+                u8 ph[4];
+                if (rd.read(pfs, ph, sizeof(ph)) && std::memcmp(ph, "PFS0", 4) == 0) pick = k;
+            }
+            if (pick == cands.size()) {
+                std::string list;
+                for (const Candidate& c : cands) list += (list.empty() ? "" : "; ") + c.from;
+                note("  nca: no title key decrypts the ExeFS (tried " + list + ")");
+                pick = 0;
+            }
+        }
+        std::memcpy(ctr_key, cands[pick].key, 16);
+        note("  nca: title key from " + cands[pick].from + (tried ? "" : " (not checked: no ExeFS)"));
     } else {
         if (kaek_index != 0) {
             why = str("key area uses key %llu (ocean/system), only application keys are supported", kaek_index);

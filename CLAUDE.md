@@ -31,8 +31,8 @@ For broad "where is X / how does Y work" questions, use the `code-locator` subag
 ## Source map
 
 Console-only (libnx, not in the host tests): the `*_switch.cpp` files, `main.cpp`, `ui.cpp`, `livecheck.cpp`,
-`game_selector.cpp`, `memscreen.cpp`. Everything else builds with the host g++ and is covered by `tests/run.sh`
-(`applog.cpp` and `tnxport.cpp` are portable but untested).
+`game_selector.cpp`, `memscreen.cpp`, `tnxport.cpp`. Everything else builds with the host g++ and is covered by
+`tests/run.sh` (`applog.cpp` is portable but untested).
 
 | Area | Files |
 |---|---|
