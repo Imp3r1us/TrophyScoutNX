@@ -7,7 +7,7 @@
 //   strtrue.bin  System.String* in x1, only when w2 (a bool) is true
 //   cstr.bin     a C string in x0                                   resync.bin   the resync trigger's cave (calls RESYNC)
 //   gmyyc.bin    GameMaker YYC script (argc w3, RValue** x4)        gmvm.bin     VM script entry (CScript* x0, argc w1, RValue* x2)
-//   gmvmbig.bin  the same for script number 5000
+//   gmvmbig.bin  the same for script number 5000                    gmvmpage.bin gmvm.bin's cave at 0x266BFE0 (page end)
 // The string caves look names up in a table of hashes: ACH_A, ACH_B, Ünï (stringHash / bytesHash).
 #include "hook.h"
 
@@ -50,7 +50,8 @@ int main(int argc, char** argv) {
                    dump(d + "/resync.bin", hook::resyncCave(cave, state, resync, {0xAA1F03E0u}, moved, back)) &&
                    dump(d + "/gmyyc.bin", hook::gmStringCaveCode(cave, counter, counter + 8, bytes, moved, back, report)) &&
                    dump(d + "/gmvm.bin", hook::gmStringCaveCode(cave, counter, counter + 8, bytes, moved, back, report, &vm)) &&
-                   dump(d + "/gmvmbig.bin", hook::gmStringCaveCode(cave, counter, counter + 8, bytes, moved, back, report, &vm_big))
+                   dump(d + "/gmvmbig.bin", hook::gmStringCaveCode(cave, counter, counter + 8, bytes, moved, back, report, &vm_big)) &&
+                   dump(d + "/gmvmpage.bin", hook::gmStringCaveCode(0x266BFE0, counter, counter + 8, bytes, moved, back, report, &vm))
                ? 0
                : 1;
 }

@@ -4162,8 +4162,6 @@ Result makeRecord(const std::string& main_nso, const std::vector<u8>& metadata) 
 std::vector<u32> gmStringCaveCode(u64 cave, u64 counter, u64 bits, const std::vector<u32>& table, u32 displaced, u64 back,
                                   u64 report, const GmVmCall* vm) {
     std::vector<u32> c;
-    const s64 page = static_cast<s64>((counter & ~0xFFFull) - (cave & ~0xFFFull)) >> 12;
-    const u32 immlo = static_cast<u32>(page) & 3, immhi = (static_cast<u32>(page) >> 2) & 0x7FFFF;
     const u32 bits_off = static_cast<u32>(bits - counter);   // 8
     auto at = [&]() { return static_cast<s64>(c.size()); };
     auto imm19 = [](s64 words) { return (static_cast<u32>(words) & 0x7FFFF) << 5; };
@@ -4187,7 +4185,10 @@ std::vector<u32> gmStringCaveCode(u64 cave, u64 counter, u64 bits, const std::ve
         to_done.push_back(at());
         c.push_back(0x54000001u);                                                        // b.ne done
     }
-    c.push_back(0x90000000u | (immlo << 29) | (immhi << 5) | 9);                          // adrp x9, counter
+    // adrp's page is relative to its own address: after the VM check it isn't the cave's first instruction, and
+    // the cave's page may end in between (0.16.10 used the cave's page: a cave near a page end counted elsewhere).
+    const s64 page = static_cast<s64>((counter & ~0xFFFull) - ((cave + c.size() * 4) & ~0xFFFull)) >> 12;
+    c.push_back(0x90000000u | ((static_cast<u32>(page) & 3) << 29) | (((static_cast<u32>(page) >> 2) & 0x7FFFF) << 5) | 9);   // adrp x9, counter
     c.push_back(0x91000000u | (static_cast<u32>(counter & 0xFFF) << 10) | (9 << 5) | 9);  // add  x9, x9, :lo12:counter
     c.push_back(0xB9400000u | (9 << 5) | 10);                                            // ldr  w10, [x9]
     c.push_back(0x11000400u | (10 << 5) | 10);                                           // add  w10, w10, #1
