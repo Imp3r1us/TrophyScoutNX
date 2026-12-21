@@ -633,6 +633,28 @@ std::vector<int> forValues(const std::vector<RefAchievement>& ref, const std::ve
         for (int i : out) {
             if (i >= 0) how = "number";
         }
+        if (!how.empty() || !sony) return out;
+        // A Sony hook whose range isn't known (64 default slots) and a PSN list (TROPHY_<n>, n = the PSN number):
+        // trophy n is slot n, as long as the hook has a slot for nearly every trophy.
+        std::vector<long long> num(ids.size(), -1);
+        for (size_t i = 0; i < ids.size(); ++i) {
+            const std::string& id = ids[i];
+            if (id.rfind("TROPHY_", 0) != 0 || id.size() == 7 || id.size() > 13 ||
+                id.find_first_not_of("0123456789", 7) != std::string::npos) return out;
+            num[i] = std::stoll(id.substr(7));
+        }
+        size_t hits = 0;
+        for (size_t k = 0; k < values.size(); ++k) {
+            const auto it = std::find(num.begin(), num.end(), values[k]);
+            if (it == num.end() || std::count(num.begin(), num.end(), values[k]) != 1) continue;
+            out[k] = static_cast<int>(it - num.begin());
+            ++hits;
+        }
+        if (hits * 10 < ids.size() * 9) {
+            std::fill(out.begin(), out.end(), -1);
+            return out;
+        }
+        how = "PSN trophy number";
         return out;
     }
     if (!sony || with_id != 0) return out;

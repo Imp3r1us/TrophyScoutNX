@@ -106,10 +106,11 @@ bool psnListWanted(const hook::Result& r, const Analysis& a) {
     if (!r.by_name) return r.enum_name.find("Sony") != std::string::npos;
     const auto& order = a.gm_script.order;
     if (order.empty()) return false;
+    size_t in_order = 0;   // most names in the game's order: a few others (a PC list's keys) don't stop it
     for (const auto& ach : r.achievements) {
-        if (std::find(order.begin(), order.end(), ach.name) == order.end()) return false;
+        in_order += std::find(order.begin(), order.end(), ach.name) != order.end();
     }
-    return true;
+    return in_order * 2 > r.achievements.size();
 }
 
 void psnListFor(hook::Result& r, Analysis& a, const std::string& title, const std::string& tid,
@@ -126,6 +127,7 @@ void psnListFor(hook::Result& r, Analysis& a, const std::string& title, const st
     size_t slots = r.achievements.size();
     if (!r.by_name) {
         for (const auto& ach : r.achievements) slots = std::max(slots, static_cast<size_t>(ach.value) + 1);
+        if (r.enum_name.find("script command") != std::string::npos) slots = 0;   // range unknown: any list size
     }
     bool got_list = truetrophies::fetchList(title, tid, slots, r.by_name ? &keys : nullptr, path, summary, why);
     if (!got_list && !english.empty() && english != title) {   // the console's language: TrueTrophies names it in English

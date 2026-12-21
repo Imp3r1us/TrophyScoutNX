@@ -138,7 +138,25 @@ int runReflistTests() {
         n = reflist::forValues(short_list, ids, true, how);
         RCHECK(how.empty() && n[34] == -1);
         n = reflist::forValues(psn, ids, false, how);
-        RCHECK(how.empty() && n[0] == -1);
+        RCHECK(how.empty() && n[0] == -1);        // A Sony hook with 64 default slots (Persona 5 Royal's TROPHY_REQUEST) and a PSN list TROPHY_000..050: trophy n
+        // is slot n. Not for a hook that isn't Sony, nor for a list with other ids.
+        std::vector<long long> open64;
+        for (int i = 0; i < 64; ++i) open64.push_back(i);
+        std::vector<RefAchievement> tt;
+        for (int i = 0; i <= 50; ++i) {
+            char b[24];
+            std::snprintf(b, sizeof(b), "TROPHY_%03d", i);
+            RefAchievement x;
+            x.id = b;
+            x.name = "t" + std::to_string(i);
+            tt.push_back(x);
+        }
+        n = reflist::forValues(tt, open64, true, how);
+        RCHECK(how == "PSN trophy number" && n[0] == 0 && n[50] == 50 && n[51] == -1 && n[63] == -1);
+        n = reflist::forValues(tt, open64, false, how);
+        RCHECK(n[1] == -1);
+        n = reflist::forValues(steam, open64, true, how);
+        RCHECK(n[1] == -1);
     }
     // apply(): names that don't match, numbered ids -> matched by number.
     {

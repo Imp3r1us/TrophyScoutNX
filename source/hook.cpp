@@ -4383,7 +4383,10 @@ Result makeGameMakerVM(const Image& img, Result r, const std::vector<std::string
         return r;
     }
     std::vector<std::string> ids;
-    for (const auto& v : {vm.ids, string_ids}) {
+    // The game's own trophy table (vm.order) lists every name the script can get: with it, strings found elsewhere in
+    // the game (gml_Script_trophy_init, trophy_install_dot...) would only be unnamed rows in the list.
+    const std::vector<std::string> none;
+    for (const auto& v : {vm.ids, vm.order, vm.order.empty() ? string_ids : none}) {
         for (const auto& s : v) {
             if (!s.empty() && s.size() < 256 && std::find(ids.begin(), ids.end(), s) == ids.end()) ids.push_back(s);
         }
@@ -5346,6 +5349,7 @@ Result makeNative(const std::string& main_nso, const std::vector<std::string>& s
         char kind = 0;     // 'i' a number, 's' a C string, 'w' a UTF-16 string, 'o' a string object (len +16, chars +20)
         int rank = 0;
         s64 max_value = -1;
+        bool trophy_command = false;   // a script command named TROPHY_..: Sony's word, its numbers are PSN trophy ids
     };
     std::vector<Pick> picks;
     auto usable = [&](u64 addr, const std::string& what) {
@@ -5777,6 +5781,7 @@ Result makeNative(const std::string& main_nso, const std::vector<std::string>& s
             p.t.arg_register = u.first.second;
             p.t.method = "script " + names + " -> main+" + hexOf(u.first.first) + "(number)";
             p.rank = static_cast<int>(u.second.size());
+            for (const auto& n : u.second) p.trophy_command = p.trophy_command || contains(lower(n), "trophy");
             picks.push_back(p);
         }
     }
@@ -5969,6 +5974,15 @@ Result makeNative(const std::string& main_nso, const std::vector<std::string>& s
                 picks.end());
     if (picks.size() > kMaxHooks) picks.resize(kMaxHooks);
     const bool by_name = kind != 'i';
+    bool trophy_command = false;
+    if (!by_name && sony_slots < 0 && picks[0].trophy_command) {
+        // "Trophy" is PlayStation's word: a port's TROPHY_REQUEST(n) passes the PSN trophy number (Persona 5 Royal).
+        // The scripts hold the numbers, so their range isn't known: the default slots, named by the PSN list's numbers.
+        trophy_command = true;
+        sony_slots = std::min<s64>(std::max<s64>(64, static_cast<s64>(string_ids.size()) + 1), 1024);
+        r.log.push_back("script command named for trophies: its numbers are PlayStation trophy ids (range not in main: " +
+                        std::to_string(sony_slots) + " slots)");
+    }
     if (by_name && ids.empty()) {
         r.why = picks[0].t.method + " unlocks by name, but no names are known: add its PC list (tools/fetch_steam.py)";
         return r;
@@ -6029,7 +6043,7 @@ Result makeNative(const std::string& main_nso, const std::vector<std::string>& s
         r.enum_name = picks[0].kind == 'o' ? "names (string object)" : picks[0].kind == 'w' ? "names (UTF-16 string)" : "names (C string)";
         for (size_t i = 0; i < ids.size(); ++i) r.achievements.push_back(Achievement{ids[i], static_cast<s64>(i), "", "", false});
     } else {
-        r.enum_name = sony_slots > 0 ? "numbers (Sony trophy id)" : "numbers";
+        r.enum_name = trophy_command ? "numbers (Sony trophy id, script command)" : sony_slots > 0 ? "numbers (Sony trophy id)" : "numbers";
         for (u32 v = 0; v < nbits; ++v) {
             char b[24];
             std::snprintf(b, sizeof(b), sony_slots > 0 ? "TROPHY_%u" : "ACHIEVEMENT_%u", v);

@@ -161,7 +161,8 @@ int main(int argc, char** argv) {
             values.push_back(x.value);
         }
         if (!r.by_name && named * 2 < values.size()) {
-            const std::vector<int> num = reflist::byNumber(ref_ids, values);
+            std::string how;   // as main.cpp's nameByNumber
+            const std::vector<int> num = reflist::forValues(a.reference, values, r.enum_name.find("Sony") != std::string::npos, how);
             size_t n = 0;
             for (size_t k = 0; k < num.size(); ++k) {
                 if (num[k] < 0) continue;

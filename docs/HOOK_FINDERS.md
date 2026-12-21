@@ -93,6 +93,8 @@ A by-name hook (GameMaker VM/YYC string ids) also gets the TrueTrophies list whe
 
 ## Native code (any engine, C++, C# ports, Sony ports)
 
+0.16.18: with the game's own table (`vm.order`), `makeGameMakerVM` takes its names from that table and the script's call sites only. Strings found elsewhere in the game (Undertale: `gml_script_trophy_init`, `trophy_install_dot`... 9 of 38) only made unnamed rows, and since `psnListWanted` wanted every name in the order, they stopped the PlayStation list (Undertale showed "Donate 1"...). `psnListWanted` now asks for most names in the order.
+
 ### Any engine (C++)
 
 (1) Exported symbols (`dynsym`; Itanium mangling parsed for the first parameter: integer, enum, `const char*`, `const char16_t*`) whose name says achievement + unlock verb. The register is the one callers fill before the call. (2) Else the PC list's ids found as strings in main, and the single function they're passed to (adrp+add or a `.data` pointer, then a `bl`). Functions with no callers, setters, UI classes and string helpers (called with much else) are refused.
@@ -104,6 +106,8 @@ A by-name hook (GameMaker VM/YYC string ids) also gets the TrueTrophies list whe
 `makeNative` step 3: `{name, handler}` pairs in .data whose name is about achievements/trophies (not get/is/check/reset…); the handler's last `bl` before `ret`, id register from `mov wN, w0` just before; hooked by number. Also 0.15.8: GOT/PLT relocations (ABS64, GLOB_DAT, JUMP_SLOT to main's own symbols) count as pointers, so exported functions called through the PLT aren't "uncalled".
 
 **Status:** Persona 5 Royal: `TROPHY_REQUEST` → 0x88EC40 (w1) on PC. Toy Story 3: `Achievements::AwardAchievement` really has no caller (port removed it): events file needed.
+
+0.16.18: a command whose name says "trophy" (PlayStation's word: Persona 5 Royal's `TROPHY_REQUEST`) is a Sony trophy hook, `numbers (Sony trophy id, script command)`: its numbers aren't in main, so 64 slots, and `psnListFor` takes a TrueTrophies list of any size (slots 0). `reflist::forValues` names slot n by the list's `TROPHY_<n>` when the hook covers nearly every trophy. Before, P5R tried only Steam's 53 keys (no match) and showed "Achievement 0"... PC only: whether P5R's numbers follow the PSN page's order isn't checked in game.
 
 ### Native string objects (0.15.11)
 
