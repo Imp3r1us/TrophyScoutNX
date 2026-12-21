@@ -12,7 +12,7 @@ State probe(Result* rc_out) {
         svcCloseHandle(h);
         return State::Listening;
     }
-    if (R_VALUE(rc) == KERNELRESULT(NotFound)) return State::Missing;   // 0xE401: no such port
+    if (R_VALUE(rc) == KERNELRESULT(NotFound)) return State::Missing;   // 0xF201: no such port
     return State::Unknown;   // e.g. all its sessions busy: the port is there, or something unexpected
 }
 
@@ -27,8 +27,16 @@ std::string line(State s, Result rc, bool has_report) {
                    "is off): unlocks still come through the bits, every second, with Atmosphere's cheats on. Update "
                    "TrophyNX for instant unlocks.";
         default: {
-            char b[160];
-            std::snprintf(b, sizeof(b), "Live module: couldn't check TrophyNX's tnx:hook port (0x%X).", rc);
+            char b[300];
+            if (R_VALUE(rc) == 0x10601)   // kernel 131 (port closed): the name is registered, nobody serves it
+                std::snprintf(b, sizeof(b), "Live module: TrophyNX's tnx:hook port is registered but closed (0x%X): its "
+                              "live module started, then stopped. Restart the console or update TrophyNX; unlocks "
+                              "still come through the bits, with Atmosphere's cheats on.", rc);
+            else if (R_VALUE(rc) == 0xE01 || R_VALUE(rc) == 0x10801)   // kernel 7 (out of sessions), 132 (limit reached)
+                std::snprintf(b, sizeof(b), "Live module: no session left to check TrophyNX's tnx:hook port (0x%X): "
+                              "it is probably there and busy.", rc);
+            else
+                std::snprintf(b, sizeof(b), "Live module: couldn't check TrophyNX's tnx:hook port (0x%X).", rc);
             return b;
         }
     }

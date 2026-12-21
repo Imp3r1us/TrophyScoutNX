@@ -1,7 +1,7 @@
 # TrophyScout — brief for another AI
 
 Written to hand this project to another assistant without the history. Everything below is the state at
-version **0.16.12** (Dec 2026); the per-finder details are in [HOOK_FINDERS.md](HOOK_FINDERS.md). For the quick
+version **0.16.13** (Dec 2026); the per-finder details are in [HOOK_FINDERS.md](HOOK_FINDERS.md). For the quick
 orientation (commands, source map, rules) read [../CLAUDE.md](../CLAUDE.md) first. "Tested in-game" means checked on a real console; everything else is checked
 on a PC only.
 
@@ -21,7 +21,10 @@ on a PC only.
 
 1. **Read `main`** (the game's code, an NSO) from the game's program NCA, the update first. The system refuses
    to mount a game's code for homebrew (2002-6001), so the NCA is decrypted with the user's own `prod.keys`
-   (+ `title.keys` for eShop titles; key values are never logged). Saved to `work/<TID>/main_copy.nso`.
+   (+ `title.keys` for eShop titles; key values are never logged). Title keys are titlekek-encrypted in both the
+   ticket and title.keys (Lockpick_RCM / hactool format); since 0.16.13 `nca::prepare` tries title.keys, the ticket,
+   then title.keys as is, keeping the first that decrypts the ExeFS to PFS0 (before, a title.keys value was used
+   undecrypted, so a complete title.keys broke every game). Saved to `work/<TID>/main_copy.nso`.
 2. **Decompress** the NSO (LZ4 segments), apply relocations (RELA `R_AARCH64_RELATIVE`, or RELR).
 3. **Scan main**: ASCII and UTF-16 strings, achievement-like ids (`ACH_X`, `Trophy_Gold`...), save-file
    hints, possible AES keys, dynamic symbols (achievement / save / crypto), engine detection.

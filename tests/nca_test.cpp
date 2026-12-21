@@ -112,7 +112,7 @@ std::vector<u8> buildNca(const KeySet& ks, const std::vector<u8>& main_bytes, co
 }
 
 bool extract(const std::vector<u8>& nca, const KeySet& ks, const nca::TicketLookup& tik, std::vector<u8>& out,
-             std::string& why) {
+             std::string& why, std::string* log = nullptr) {
     nca::Source src;
     src.size = nca.size();
     src.read = [&](u64 off, void* buf, size_t n) {
@@ -127,7 +127,9 @@ bool extract(const std::vector<u8>& nca, const KeySet& ks, const nca::TicketLook
                                      out.insert(out.end(), d, d + n);
                                      return true;
                                  },
-                                 size, why) && size == out.size();
+                                 size, why, nullptr, [&](const std::string& s) {
+                                     if (log) *log += s + "\n";
+                                 }) && size == out.size();
 }
 
 // --- BKTR: an update's RomFS patch over the base game's ---
@@ -603,6 +605,30 @@ int runNcaTests() {
         };
         NCHECK(!extract(nca, ks, none, out, why));
         NCHECK(why.find("title.keys") != std::string::npos);
+
+        // Lockpick_RCM / hactool title.keys: the key encrypted with titlekek_02, like the ticket's field. Before,
+        // this value was used as the section key itself, so a complete title.keys broke every game.
+        KeySet lockpick = ks;
+        Key16 etk;
+        std::memcpy(etk.data(), enc, 16);
+        lockpick.title_keys[keys::hexOf(rights, 16)] = etk;
+        std::string log;
+        auto extractLog = [&](const KeySet& k, const nca::TicketLookup& t) {
+            log.clear();
+            return extract(nca, k, t, out, why, &log);
+        };
+        NCHECK(extractLog(lockpick, none) && out == main_bytes);
+        NCHECK(log.find("title key from title.keys, titlekek_02") != std::string::npos);
+
+        // A wrong title.keys entry (stale, or another format) doesn't hide a good ticket.
+        KeySet stale = ks;
+        Key16 bad;
+        bad.fill(0x5A);
+        stale.title_keys[keys::hexOf(rights, 16)] = bad;
+        NCHECK(extractLog(stale, tik) && out == main_bytes);
+        NCHECK(log.find("title key from the ticket") != std::string::npos);
+        NCHECK(!extractLog(stale, none));
+        NCHECK(log.find("no title key decrypts the ExeFS") != std::string::npos);
     }
 
     bktrTests(ks);

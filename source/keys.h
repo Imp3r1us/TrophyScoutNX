@@ -17,7 +17,7 @@ struct KeySet {
     bool has_key_area_key_application[32] = {};
     Key16 titlekek[32] = {};
     bool has_titlekek[32] = {};
-    std::unordered_map<std::string, Key16> title_keys;   // rights id (lowercase hex) -> decrypted title key
+    std::unordered_map<std::string, Key16> title_keys;   // rights id (lowercase hex) -> title key as in title.keys (encrypted with titlekek_XX)
     std::string loaded_from;                             // files read, for the log
 };
 

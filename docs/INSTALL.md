@@ -236,6 +236,8 @@ sdmc:/switch/TrophyNX/games/<id>.json     TrophyNX's lists
 |---|---|
 | No game listed, or "keys" errors | `prod.keys` missing or old: dump again with Lockpick_RCM after a system update |
 | An eShop game fails to decrypt | add `title.keys` next to `prod.keys` |
+| Every game fails with "the ExeFS didn't decrypt" after new keys (0.16.12 and older) | a complete `title.keys` was used without its titlekek step; fixed in 0.16.13 (title.keys, then the ticket, each checked on the ExeFS). Update TrophyScout (ZL) |
+| "titlekek_XX missing from prod.keys" | the game needs newer keys than your dump: run an up-to-date Lockpick_RCM on current firmware |
 | `2002-6001` in the log | normal: the system refuses to mount game code for homebrew, TrophyScout falls back to the keys |
 | An analysis fails on a big game from the album | open the Homebrew Menu by holding R while starting a game (more memory) |
 | The hook does nothing | restart the game completely; check with **-**; after a game update, make the hook again |

@@ -1,11 +1,11 @@
-# Console test checklist (TrophyScout 0.16.12)
+# Console test checklist (TrophyScout 0.16.13)
 
 Everything below was built and checked on the PC (corpus table, emulator) but never run in a game. One pass on the
 Switch turns each line into a yes or a no. Tick the box, and note the result beside it.
 
 ## Before starting
 
-- [ ] TrophyScout **0.16.12** NRO on the SD (`sdmc:/switch/TrophyScout.nro`).
+- [ ] TrophyScout **0.16.13** NRO on the SD (`sdmc:/switch/TrophyScout.nro`).
 - [ ] TrophyNX **0.38.1 or later** with its live module (0.33.1 or later). Older versions don't read `_hook_rule` and
       let a hook-only list hide the game's own list.
 - [ ] Atmosphère's cheat service on (the `-` check reads memory through it).
@@ -93,6 +93,14 @@ SUPERHOT gets 0x10801 (no session left) and still unlocks through memory. Check 
 - [ ] **TrueTrophies list on the console** (0.16.11): after analyzing Persona 4 Golden with no list on the SD,
       `lists/010062B01525C000.txt` is fetched (50 trophies) and `TROPHY_34` is named "The Other Self".
 
+## 9. Keys and SUPERHOT (0.16.13, from a user's log)
+
+- [ ] **Complete title.keys** (Lockpick_RCM on current firmware): Garfield - Escape From Monday, FEZ, Heavenly Bodies
+      read `main` again. The log says `title key from title.keys, titlekek_XX` (0.16.12 failed every game here).
+- [ ] **SUPERHOT** hook made by 0.16.13: start the Subway level. Before, the `-` check showed `Last name passed:
+      0xA3C91014 (not in the list)`: that is `subway`, now in the table through the built-in id map. It should be
+      recorded.
+
 ## Results
 
 | # | Game | Result | Notes |
@@ -110,3 +118,5 @@ SUPERHOT gets 0x10801 (no session left) and still unlocks through memory. Check 
 | 8 | Phoenix Wright Trilogy | | |
 | 8 | Undertale | | |
 | 8 | TrueTrophies list (P4G) | | |
+| 9 | Complete title.keys | | |
+| 9 | SUPERHOT subway | | |
