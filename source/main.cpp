@@ -757,8 +757,9 @@ int main(int argc, char* argv[]) {
                         for (const auto& r : last_analysis.reference) {
                             if (!r.id.empty()) ids.push_back(r.id);
                         }
+                        const size_t list_ids = ids.size();   // numbered hooks size from these alone
                         for (const auto& s : last_analysis.achievement_ids) ids.push_back(s.text);
-                        last_hook = hook::make(work_nso, metadata, ids);
+                        last_hook = hook::make(work_nso, metadata, ids, list_ids);
                         hook_tried = true;
                         recordingInstead(last_hook, work_nso, metadata);
                         for (auto& ach : last_hook.achievements) {

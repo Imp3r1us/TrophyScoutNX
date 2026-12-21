@@ -147,6 +147,22 @@ bool loadImage(const std::string& path, Image& img, std::string& why) {
     // The linker's end of .bss: the NSO header rounds bss up to the page, the rest of that page is free.
     const u64 bss_end = mod0 + static_cast<s32>(img.rd32(mod0 + 12));
     if (bss_end > img.data_off && bss_end <= img.mapped) img.end = bss_end;
+    // A 32-bit (AArch32) main: its dynamic section holds 8-byte entries (tag, value), so read as 16-byte ones the first
+    // tag is DT_NEEDED (1) with the value in its high half (Ni no Kuni: Wrath of the White Witch). The hooks are 64-bit
+    // code: say so rather than "no relocations".
+    if (dyn + 16 <= img.mem.size() && img.rd32(static_cast<u64>(dyn)) != 0 && img.rd32(static_cast<u64>(dyn)) < 0x40 &&
+        img.rd32(static_cast<u64>(dyn) + 4) != 0 && img.rd32(static_cast<u64>(dyn) + 4) < 0x1000000) {
+        bool aarch32 = true;
+        for (u64 o = dyn; o + 8 <= img.mem.size() && o < dyn + 8 * 64; o += 8) {
+            const u32 tag = img.rd32(o);
+            if (tag == 0) break;
+            if (tag > 0x40 && (tag < 0x60000000u || tag > 0x6fffffffu)) aarch32 = false;
+        }
+        if (aarch32) {
+            why = "main is 32-bit ARM code (AArch32): TrophyScout's hooks are 64-bit code, 32-bit games aren't supported yet";
+            return false;
+        }
+    }
     u64 rela = 0, relasz = 0, relaent = 24, relr = 0, relrsz = 0, symtab = 0, strtab = 0, strsz = 0, jmprel = 0, pltrelsz = 0;
     for (u64 o = dyn; o + 16 <= img.mem.size(); o += 16) {
         const u64 tag = img.rd64(o), val = img.rd64(o + 8);
@@ -2070,7 +2086,129 @@ static std::vector<Target> ueRangeSites(const Image& img, const std::string& enu
     return out;
 }
 
-Result make(const std::string& main_nso, const std::vector<u8>& metadata, const std::vector<std::string>& string_ids) {
+// The registers one instruction reads and the one it writes (-1 none), for the common data-processing, load / store,
+// move and compare-and-branch forms; others read and write nothing as far as this knows. stop: a branch, call or return.
+static void regAccess(u32 i, std::vector<unsigned>& reads, int& write, bool& stop) {
+    const unsigned rd = i & 31, rn = (i >> 5) & 31, rm = (i >> 16) & 31, rt2 = (i >> 10) & 31;
+    reads.clear();
+    write = -1;
+    stop = false;
+    if ((i & 0x7C000000u) == 0x14000000u || (i & 0xFFFFFC1Fu) == 0xD65F0000u || (i & 0xFE000000u) == 0xD6000000u) {
+        stop = true;   // b / bl / ret / br / blr
+    } else if ((i & 0x1F000000u) == 0x0A000000u || (i & 0x1F000000u) == 0x0B000000u) {   // logical / add-sub, register
+        reads = {rn, rm};   // mov wD, wM is orr wD, wzr, wM: register 31 is never counted
+        write = static_cast<int>(rd);
+    } else if ((i & 0x1F000000u) == 0x11000000u || (i & 0x1F800000u) == 0x12000000u || (i & 0x1F800000u) == 0x13000000u) {
+        reads = {rn};   // add / sub immediate, logical immediate, bitfield (sxtw, lsl)
+        write = static_cast<int>(rd);
+    } else if ((i & 0x1F800000u) == 0x12800000u) {   // movn / movz / movk
+        if (((i >> 29) & 3) == 3) reads = {rd};
+        write = static_cast<int>(rd);
+    } else if ((i & 0x1F000000u) == 0x10000000u) {   // adr / adrp
+        write = static_cast<int>(rd);
+    } else if ((i & 0x1F000000u) == 0x1B000000u) {   // madd / msub ...
+        reads = {rn, rm, rt2};
+        write = static_cast<int>(rd);
+    } else if ((i & 0x1FE00000u) == 0x1A800000u) {   // csel ...
+        reads = {rn, rm};
+        write = static_cast<int>(rd);
+    } else if ((i & 0x7E000000u) == 0x34000000u || (i & 0x7E000000u) == 0x36000000u) {   // cbz / cbnz / tbz / tbnz
+        reads = {rd};
+    } else if ((i & 0x3A000000u) == 0x28000000u) {   // load / store pair (general registers only)
+        reads = {rn};
+        if ((i & (1u << 26)) == 0) {
+            if (i & (1u << 22)) write = static_cast<int>(rd);   // (the second register: rarely the one asked about)
+            else reads.insert(reads.end(), {rd, rt2});
+        }
+    } else if ((i & 0x3B000000u) == 0x39000000u || (i & 0x3B200000u) == 0x38000000u || (i & 0x3B200C00u) == 0x38200800u) {
+        const bool vector = (i & (1u << 26)) != 0;
+        const bool load = ((i >> 22) & 3) != 0;
+        reads = {rn};
+        if ((i & 0x3B200C00u) == 0x38200800u) reads.push_back(rm);
+        if (!vector) {
+            if (load) write = static_cast<int>(rd);
+            else reads.push_back(rd);
+        }
+    }
+}
+
+// Which comes first in a function's straight-line start for register x<reg> / w<reg>: a read ('r'), a write ('w'),
+// or neither (0) before the first call, return or unconditional branch (at most 32 instructions).
+static char firstAccess(const Image& img, u64 addr, unsigned reg) {
+    const u64 end = img.text_off + img.text_size;
+    std::vector<unsigned> reads;
+    int write;
+    bool stop;
+    for (int n = 0; n < 32 && addr + 4 <= end; ++n, addr += 4) {
+        regAccess(img.rd32(addr), reads, write, stop);
+        if (stop) return 0;
+        for (unsigned x : reads) {
+            if (x == reg && x != 31) return 'r';
+        }
+        if (write == static_cast<int>(reg)) return 'w';
+    }
+    return 0;
+}
+
+// Old il2cpp (Unity 2018 and earlier) compiles a static method with an unused first parameter (__this, always null):
+// its arguments start one register later. Seen from the code: the expected register isn't read first and the next
+// one is (Phoenix Wright Trilogy: TrophyCtrl.set_tropthy(int) reads w1, its callers zero x0).
+static u32 staticArgRegister(const Image& img, u64 addr, u32 reg) {
+    return firstAccess(img, addr, reg) != 'r' && firstAccess(img, addr, reg + 1) == 'r' ? reg + 1 : reg;
+}
+
+// Does the function at addr set a flag array's element at the index in w<reg> to 1 (array[id] = true): sxtw of the
+// id (or a copy of it), added to the array, then a strb / str of a register holding 1 at the element data (+0x20 in a
+// managed array)? How a game records an unlock in its own trophy table (Phoenix Wright Trilogy: TrophyCtrl.set_tropthy
+// sets trophy_work[id], skips one already set). Scans to the first ret, at most 400 instructions.
+static bool setsFlagByParam(const Image& img, u64 addr, u32 reg) {
+    const u64 end = img.text_off + img.text_size;
+    u32 id = 1u << reg, index = 0, element = 0, one = 0;
+    for (int n = 0; n < 400 && addr + 4 <= end; ++n, addr += 4) {
+        const u32 i = img.rd32(addr);
+        const unsigned rd = i & 31, rn = (i >> 5) & 31, rm = (i >> 16) & 31;
+        if (i == 0xD65F03C0u) break;
+        if ((i & 0x7C000000u) == 0x14000000u && (i >> 31)) {   // a call: the scratch registers are lost
+            const u32 keep = 0xFFF80000u;                         // x19 and up survive
+            id &= keep, index &= keep, element &= keep, one &= keep;
+            continue;
+        }
+        const u32 bit = rd < 31 ? 1u << rd : 0;
+        auto clear = [&]() { id &= ~bit, index &= ~bit, element &= ~bit, one &= ~bit; };
+        if ((i & 0x7FE0FFE0u) == 0x2A0003E0u) {   // mov wD, wM
+            const bool from_id = (id >> rm) & 1;
+            clear();
+            if (from_id) id |= bit;
+        } else if ((i & 0xFFFFFC00u) == 0x93407C00u) {   // sxtw xD, wN
+            const bool from_id = (id >> rn) & 1;
+            clear();
+            if (from_id) index |= bit;
+        } else if ((i & 0xFFE0FC00u) == 0x8B000000u) {   // add xD, xN, xM
+            const bool ok = ((index >> rm) & 1) || ((index >> rn) & 1);
+            clear();
+            if (ok) element |= bit;
+        } else if (i == (0x320003E0u | rd) || i == (0x52800020u | rd)) {   // orr wD, wzr, #1 / mov wD, #1
+            clear();
+            one |= bit;
+        } else if ((i & 0xFFC00000u) == 0x39000000u && ((i >> 10) & 0xFFF) == 0x20) {   // strb wT, [xN, #0x20]
+            if (((element >> rn) & 1) && ((one >> rd) & 1)) return true;
+        } else if ((i & 0xFFC00000u) == 0xB9000000u && ((i >> 10) & 0xFFF) == 0x8) {   // str wT, [xN, #0x20]
+            if (((element >> rn) & 1) && ((one >> rd) & 1)) return true;
+        } else {
+            std::vector<unsigned> reads;
+            int write;
+            bool stop;
+            regAccess(i, reads, write, stop);
+            if (write >= 0 && write < 31) {
+                const u32 w = 1u << write;
+                id &= ~w, index &= ~w, element &= ~w, one &= ~w;   // anything else writing the register
+            }
+        }
+    }
+    return false;
+}
+
+Result make(const std::string& main_nso, const std::vector<u8>& metadata, const std::vector<std::string>& string_ids, size_t list_ids) {
     Result r;
     r.engine = metadata.empty() ? "unreal" : "unity";
     Image img;
@@ -2328,9 +2466,7 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
     std::map<u64, std::vector<u64>> callers;   // target -> call sites
     std::vector<std::pair<u64, std::string>> owner_at;   // method code address -> its class, sorted
     bool callers_known = false;
-    auto unlocks = [&](const il2cpp::MethodDef& m, const std::string& owner, std::string& reason) {
-        if (unlockingName(m.name, owner, reason)) return true;
-        if (reason != "other platform's code") return false;
+    auto ensureCallers = [&]() {
         if (!callers_known) {
             callers_known = true;
             for (u64 a = img.text_off; a + 4 <= img.text_off + img.text_size; a += 4) {
@@ -2348,6 +2484,23 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
             }
             std::sort(owner_at.begin(), owner_at.end());
         }
+    };
+    // An empty method (just ret) that no code calls or jumps to, and not virtual: the compiler dropped the calls to it
+    // (Phoenix Wright Trilogy's TrophyManager.UnlockTrophy, emptied on Switch): a hook there never runs. Virtual ones
+    // stay (called through the vtable: Ultimate Chicken Horse's NoAchievementChecker).
+    auto deadStub = [&](const il2cpp::MethodDef& m, u64 addr) {
+        if (img.rd32(addr) != 0xD65F03C0u || (m.flags & 0x40)) return false;
+        ensureCallers();
+        return callers.find(addr) == callers.end();
+    };
+    // The register of parameter k (0-based): x(k+1) after `this`; static methods from x(k), or x(k+1) for old il2cpp.
+    auto argOf = [&](const il2cpp::MethodDef& m, u64 addr, u32 k) -> u32 {
+        return (m.flags & 0x10) ? staticArgRegister(img, addr, k) : k + 1;
+    };
+    auto unlocks = [&](const il2cpp::MethodDef& m, const std::string& owner, std::string& reason) {
+        if (unlockingName(m.name, owner, reason)) return true;
+        if (reason != "other platform's code") return false;
+        ensureCallers();
         std::string why;
         const u64 addr = codeOf(m, why);
         const auto it = addr ? callers.find(addr) : callers.end();
@@ -2478,11 +2631,16 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
                 r.log.push_back("  left out " + c.t.method + ": " + reason);
                 continue;
             }
+            if (deadStub(m, addr)) {
+                r.log.push_back("  left out " + c.t.method + ": empty and never called (the calls to it were compiled away)");
+                continue;
+            }
             c.t.address = addr;
-            c.t.arg_register = (m.flags & 0x10) ? 0 : 1;   // instance methods get `this` in x0
+            c.t.arg_register = argOf(m, addr, 0);   // instance methods get `this` in x0
             c.t.first_instruction = img.rd32(addr);
             c.rank = rankOf(m.name, owner.full());
-            r.log.push_back("  candidate " + c.t.method + " at " + hexOf(addr));
+            r.log.push_back("  candidate " + c.t.method + " at " + hexOf(addr) +
+                            ((m.flags & 0x10) && c.t.arg_register ? " (static, after an unused x0)" : ""));
             found.push_back(c);
         }
         if (found.size() > best.size() || (!found.empty() && found.size() == best.size() && members.size() > best_members.size())) {
@@ -2770,8 +2928,12 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
                 r.log.push_back("  left out " + c.t.method + ": " + reason);
                 continue;
             }
+            if (deadStub(m, addr)) {
+                r.log.push_back("  left out " + c.t.method + ": empty and never called (the calls to it were compiled away)");
+                continue;
+            }
             c.t.address = addr;
-            c.t.arg_register = static_cast<u32>(k) + ((m.flags & 0x10) ? 0 : 1);
+            c.t.arg_register = argOf(m, addr, static_cast<u32>(k));
             c.t.first_instruction = img.rd32(addr);
             c.rank = rankOf(m.name, owner.full());
             r.log.push_back("  candidate " + c.t.method + " at " + hexOf(addr) + " (string id" +
@@ -2807,24 +2969,85 @@ Result make(const std::string& main_nso, const std::vector<u8>& metadata, const 
                     r.log.push_back("  left out " + c.t.method + ": " + reason);
                     continue;
                 }
+                if (deadStub(m, addr)) {
+                    r.log.push_back("  left out " + c.t.method + ": empty and never called (the calls to it were compiled away)");
+                    continue;
+                }
                 c.t.address = addr;
-                c.t.arg_register = (m.flags & 0x10) ? 0 : 1;
+                c.t.arg_register = argOf(m, addr, 0);
                 c.t.first_instruction = img.rd32(addr);
                 c.rank = rankOf(m.name, owner.full());
-                r.log.push_back("  candidate " + c.t.method + " at " + hexOf(addr) + " (number id)");
+                r.log.push_back("  candidate " + c.t.method + " at " + hexOf(addr) + " (number id in w" +
+                                std::to_string(c.t.arg_register) + ")");
                 if (param_name.empty()) param_name = p.name;
                 best.push_back(c);
+            }
+            // None left: a called method of a trophy / achievement class that takes one number and sets that element of
+            // a flag array to 1, whatever its name (Phoenix Wright Trilogy: TrophyCtrl.set_tropthy(int), reached by
+            // every trophy, after TrophyManager.UnlockTrophy was emptied).
+            if (best.empty()) {
+                ensureCallers();
+                for (size_t i = 0; i < md.methodCount() && int_type >= 0; ++i) {
+                    const il2cpp::MethodDef m = md.method(i);
+                    if (m.param_count != 1 || m.declaring_type < 0 || m.name.find('<') != std::string::npos) continue;
+                    const il2cpp::ParamDef p = md.param(static_cast<size_t>(m.param_start));
+                    if (p.type != int_type) continue;
+                    const il2cpp::TypeDef owner = md.type(static_cast<size_t>(m.declaring_type));
+                    if (!analyzer::achievementWord(lower(owner.full()))) continue;
+                    const std::string l = lower(m.name);
+                    if (l.rfind("get", 0) == 0 || l.rfind("is", 0) == 0 || l.rfind("has", 0) == 0 || contains(l, "reset") ||
+                        contains(l, "clear") || contains(l, "debug") || contains(l, "copy")) {
+                        continue;
+                    }
+                    std::string reason;
+                    const u64 addr = codeOf(m, reason);
+                    if (!addr || callers.find(addr) == callers.end()) continue;
+                    const u32 reg = argOf(m, addr, 0);
+                    if (!setsFlagByParam(img, addr, reg)) continue;
+                    Candidate c;
+                    c.t.method = owner.full() + "." + m.name + "(" + p.name + ")";
+                    c.t.address = addr;
+                    c.t.arg_register = reg;
+                    c.t.first_instruction = img.rd32(addr);
+                    c.rank = rankOf(m.name, owner.full());
+                    r.log.push_back("  candidate " + c.t.method + " at " + hexOf(addr) + " (number id in w" + std::to_string(reg) +
+                                    ": sets that element of a flag array to 1, called " +
+                                    std::to_string(callers[addr].size()) + " time(s))");
+                    if (param_name.empty()) param_name = p.name;
+                    best.push_back(c);
+                }
             }
             if (best.empty()) {
                 r.why = "no method with code on Switch takes an achievement enum, name or number and unlocks (see the log)";
                 return r;
             }
+            // Slots: the PC list's count (only its ids: the ids found in the game's files are other names), or its top
+            // number + 1 when its ids are numbered (Steam's SUMMARY_ACHIEVEMENTS_01..30: ids up to 30, 31 slots).
             size_t n = 0;
-            for (const auto& s : string_ids) n += !s.empty();
+            long long top = -1;
+            bool numbered = true;
+            std::string prefix;
+            for (size_t k = 0; k < string_ids.size() && k < list_ids; ++k) {
+                const std::string& id = string_ids[k];
+                if (id.empty()) continue;
+                ++n;
+                size_t d = id.size();
+                while (d > 0 && std::isdigit(static_cast<unsigned char>(id[d - 1]))) --d;
+                if (d == id.size() || id.size() - d > 6 || (n > 1 && id.compare(0, d, prefix) != 0) || (n > 1 && d != prefix.size())) {
+                    numbered = false;
+                } else {
+                    if (n == 1) prefix = id.substr(0, d);
+                    top = std::max(top, std::atoll(id.c_str() + d));
+                }
+            }
+            if (numbered && n >= 2 && top >= static_cast<long long>(n) && top < 1000) n = static_cast<size_t>(top) + 1;
             if (n < 2 || n > 1000) n = 64;
             best_enum = "System.Int32 " + param_name;
             for (size_t k = 0; k < n; ++k) best_members.push_back(il2cpp::EnumMember{"ACHIEVEMENT_" + std::to_string(k), static_cast<s64>(k)});
-            r.log.push_back("number ids: " + std::to_string(n) + " (" + (n == 64 && string_ids.size() < 2 ? "no PC list: 0 to 63" : "the PC list's count") + ")");
+            r.log.push_back("number ids: " + std::to_string(n) + " (" +
+                            (n == 64 && std::min(string_ids.size(), list_ids) < 2 ? "no PC list: 0 to 63"
+                             : numbered && top + 1 == static_cast<long long>(n) ? "the PC list's top number + 1"
+                                                                                 : "the PC list's count") + ")");
         } else {
             std::vector<std::pair<u64, u32>> targets;
             for (const auto& c : best) targets.emplace_back(c.t.address, c.t.arg_register);

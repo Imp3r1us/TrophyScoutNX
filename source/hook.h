@@ -74,9 +74,10 @@ struct Result {
 };
 
 // main_nso: main as an NSO file (work/<id>/main_copy.nso). metadata: global-metadata.dat. string_ids: the
-// achievements' names (PC list ids first, then ids found in the game), for games that unlock by name.
+// achievements' names (PC list ids first, then ids found in the game), for games that unlock by name. list_ids: how
+// many of string_ids come from the PC list (the first ones; all of them by default): numbered hooks size from those.
 Result make(const std::string& main_nso, const std::vector<u8>& metadata,
-            const std::vector<std::string>& string_ids = std::vector<std::string>());
+            const std::vector<std::string>& string_ids = std::vector<std::string>(), size_t list_ids = static_cast<size_t>(-1));
 
 // TrophyNX game list with one "memory" achievement per enum member (the hook's alone).
 std::string trophyList(const Result& r, const std::string& title_id, const std::string& game_name);
