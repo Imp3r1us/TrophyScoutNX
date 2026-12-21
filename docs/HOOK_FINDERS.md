@@ -175,6 +175,8 @@ hook.cpp `reportCode(at, build, status)` (`kReportSize`, 64 words, at the start 
 
 **Status:** Every hooked corpus game gets it. 0.15.20-0.15.21 were wrong on the console: the kernel zeroes x8-x17 on return from every svc (Atmosphere SvcHandler64), so the message carried offset 0 / mask 0 (TrophyNX ignored it), CloseHandle got 0 and the game's x8 was lost. 0.16.0 keeps x8, mask, offset and session in a 48-byte stack frame; tests/report_emu.py zeroes x8-x17 after each svc like the kernel.
 
+**Off since 0.16.17** (`hook::setDirectReport`, default off; `TS_DIRECT_REPORT=1` turns it on in hook_cli for the tests). `svcSendSyncRequest` blocks the calling game thread until the server replies, and TrophyNX's port never read a request: its live_log shows 17 connections and 0 messages from 12-19 to 12-21. Undertale froze (no Atmosphère crash report) each time a new bit sent a report; it also froze when TrophyNX couldn't create the port (`0xFA01`, the name still registered). The bits stay in memory, and TrophyNX's memory rules read them.
+
 ### Port check (0.15.21)
 
 `tnxport.cpp`: svcConnectToNamedPort("tnx:hook") then close (0xE401 = no port). Shown in the Hook tab and the running-game check; `hook.txt` has `report 1/0` (`hook::hasReport`). TrophyNX side: `include/patchcheck.h` + module `stalePatchCheck` (patch files in TrophyScout_/GameUnlockNX_<TID>, none named for the running build = popup once per build, `stale_patches.txt`, game page line).

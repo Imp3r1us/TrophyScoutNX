@@ -10,6 +10,7 @@
 #include "reflist.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -36,6 +37,7 @@ static int retargetMain(const char* old_txt, const char* new_main) {
 }
 
 int main(int argc, char** argv) {
+    if (const char* e = std::getenv("TS_DIRECT_REPORT")) hook::setDirectReport(std::string(e) == "1");
     if (argc == 4 && std::string(argv[1]) == "--retarget") return retargetMain(argv[2], argv[3]);
     if (argc < 5) {
         std::fprintf(stderr, "usage: hook_cli <main.nso> <global-metadata.dat> <out_dir> <TITLEID> [name]\n");

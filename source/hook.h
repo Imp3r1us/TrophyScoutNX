@@ -134,6 +134,10 @@ struct Info {
     std::vector<Achievement> achievements;      // value, name, display
 };
 std::string infoText(const Result& r);
+// The direct report (each new bit also sent to TrophyNX's tnx:hook port) is off unless switched on: its
+// svcSendSyncRequest blocks the game's thread until TrophyNX answers, and TrophyNX never has (0.16.17).
+void setDirectReport(bool on);
+bool directReport();
 bool hasReport(const Result& r);   // the patch carries the direct report (its log says where the routine is)
 bool parseInfo(const std::string& text, Info& out, std::string& why);
 

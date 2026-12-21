@@ -217,6 +217,10 @@ system call, and the routine kept the bit's place there. The routine now keeps t
 Unlocks still came through the memory rules; make the hook again to get instant reports. TrophyNX's log says
 `that report comes from a TrophyScout 0.15.20-0.15.21 patch` when it receives one.
 
+**Direct report off (0.16.17).** The report could freeze the game: the game waits for TrophyNX to answer, and
+TrophyNX never did. Undertale froze on its first unlock. Hooks now only set their bits, and TrophyNX picks them up from
+memory as before. Make an existing hook again to get the safer patch.
+
 **Sturdier hooks (0.16.7).** When the game has no connection left to open (0x10801), the routine notes it and
 stops trying for the rest of the session: the bits are still set and TrophyNX reads them from memory. A hook that
 calls the game's own resync of earned achievements says so in its checks, and the running-game check shows how many
