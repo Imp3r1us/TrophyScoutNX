@@ -217,6 +217,10 @@ system call, and the routine kept the bit's place there. The routine now keeps t
 Unlocks still came through the memory rules; make the hook again to get instant reports. TrophyNX's log says
 `that report comes from a TrophyScout 0.15.20-0.15.21 patch` when it receives one.
 
+**Real names for more PlayStation ports (0.16.18).** Undertale and Persona 5 Royal showed "Donate 1" or
+"Achievement 0" in TrophyNX: their hooks didn't get the PlayStation list's names. Make their hooks again (with
+the Switch online) to get the trophy names from TrueTrophies.
+
 **Direct report off (0.16.17).** The report could freeze the game: the game waits for TrophyNX to answer, and
 TrophyNX never did. Undertale froze on its first unlock. Hooks now only set their bits, and TrophyNX picks them up from
 memory as before. Make an existing hook again to get the safer patch.

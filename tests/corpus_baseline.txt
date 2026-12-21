@@ -26,8 +26,8 @@
 0100307018934000|nolist|record|hook: 173 functions|UnlockAchievementSampleLogic.UnlockAchievement,nn.ec.PurchasedEvent.PopPurchasedItemInfo...
 01004D501F078000|nolist|app|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri
 01004D501F078000|nolist|record|none|nothing to record (no native functions named like events) or no free memory after .bss
-01005CA01580E000|nolist|app|hook: 64 numbers|0x88EC40 w1
-01005CA01580E000|list|app|hook: 64 numbers|0x88EC40 w1
+01005CA01580E000|nolist|app|hook: 64 numbers (Sony trophy id, script command)|0x88EC40 w1
+01005CA01580E000|list|app|hook: 64 numbers (Sony trophy id, script command)|0x88EC40 w1
 01005CA01580E000|nolist|record|none|nothing to record (no native functions named like events) or no free memory after .bss
 01006FD0080B2000|nolist|app|hook: 64 System.Int32 trophyId|0x48F980 w1 0xE348C0 w1
 01006FD0080B2000|nolist|native|none|no function that unlocks by number or by name was found (no exported symbol, no id passed as a string, no scri

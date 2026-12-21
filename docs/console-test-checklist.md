@@ -70,6 +70,10 @@ On a game that already hooks, so a result is easy to check. Graveyard Keeper 2 `
       earn one achievement. `UNLOCKED` with the right name. Sifu only: load a save that already has achievements
       and check whether they come back at load (`m_OnSaveLoadedAchievements`, untested).
 
+## 6b. Trophy names (0.16.18)
+
+Make Undertale's and Persona 5 Royal's hooks again online: TrophyNX should show the PlayStation names ("The Ruins"...), and a P5R unlock should light the trophy whose name matches what was earned.
+
 ## 7. Direct report (0.15.20–0.16.16; off from 0.16.17)
 
 0.16.17: check that Undertale 010080B00AD66000, with a hook made again, no longer freezes on an unlock and that the unlock shows through memory.
