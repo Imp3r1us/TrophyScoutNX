@@ -9,6 +9,7 @@
 #include "memscreen.h"
 #include "reflist.h"
 #include "steam.h"
+#include "truetrophies.h"
 #include "update.h"
 #include "nso.h"
 #include "scanner.h"
@@ -91,6 +92,30 @@ void nameByNumber(hook::Result& r, const Analysis& a) {
                               std::to_string(values.size())
                         : std::string("reference list: its ids aren't numbered like the hook's ") +
                               (sony ? "Sony trophy ids (nor a PSN list of the same count)" : "values"));
+}
+
+// A Sony trophy hook (a PS3 / Vita / PS4 / PS5 port) that no list names: the PlayStation list from TrueTrophies,
+// chosen by the hook's trophy count, written as lists/<tid>.txt and used at once (the next analysis reads it too).
+void psnListFor(hook::Result& r, Analysis& a, const std::string& title, const std::string& tid) {
+    if (!r.ok || r.by_name || r.enum_name.find("Sony") == std::string::npos || r.achievements.empty()) return;
+    size_t named = 0;
+    for (const auto& ach : r.achievements) named += !ach.display.empty();
+    if (named * 2 >= r.achievements.size()) return;
+    std::string path, summary, why;
+    if (!truetrophies::fetchList(title, tid, r.achievements.size(), path, summary, why)) {
+        r.log.push_back("PlayStation list: " + why);
+        applog::write("truetrophies: %s", why.c_str());
+        return;
+    }
+    applog::write("truetrophies: %s -> %s", summary.c_str(), path.c_str());
+    reflist::List list;
+    if (!reflist::load(path, list, why)) {
+        r.log.push_back("PlayStation list: " + summary + ", but it can't be read back: " + why);
+        return;
+    }
+    reflist::apply(list, a, nullptr);
+    r.log.push_back("PlayStation list: " + summary + " (the hook is a Sony trophy hook)");
+    nameByNumber(r, a);
 }
 
 void recordingInstead(hook::Result& r, const std::string& main_nso, const std::vector<u8>& metadata) {
@@ -707,6 +732,13 @@ int main(int argc, char* argv[]) {
                             }
                         }
                         nameByNumber(last_hook, last_analysis);
+                        if (last_hook.enum_name.find("Sony") != std::string::npos) {
+                            ui::renderStageProgress(active_target.display_name, 6, 7, "Getting the trophy names",
+                                                    "PlayStation list from TrueTrophies", 0.9, keywords.size(), applet_mode);
+                            psnListFor(last_hook, last_analysis,
+                                       active_target.title_name.empty() ? active_target.display_name : active_target.title_name,
+                                       draft_id);
+                        }
                         if (!last_analysis.reference.empty() && !last_hook.achievements.empty()) {
                             size_t named = 0;
                             for (const auto& a : last_hook.achievements) named += !a.display.empty();

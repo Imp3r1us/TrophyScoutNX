@@ -20,6 +20,7 @@ int runUpdateTests();
 int runSteamTests();
 int runIl2cppTests();
 int runGmvmTests(const std::string& dir);
+int runTrueTrophiesTests();
 int runMemsearchTests(const std::string& tmp);
 
 #define CHECK(cond)                                                          \
@@ -203,6 +204,7 @@ int main(int argc, char** argv) {
     failures += runUpdateTests();
     failures += runIl2cppTests();
     failures += runGmvmTests(dir);
+    failures += runTrueTrophiesTests();
     failures += runMemsearchTests(dir);
     std::printf(failures ? "%d FAILURE(S)\n" : "all checks passed\n", failures);
     return failures ? 1 : 0;

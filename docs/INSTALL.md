@@ -16,7 +16,7 @@ detail; this page is the "what do I press" version.
 | Your console's **`prod.keys`** | the system won't let homebrew read a game's code, so TrophyScout decrypts it itself. Dump them with Lockpick_RCM |
 | **`title.keys`** (eShop games) | an eShop game's key is in its ticket, encrypted for your console. Lockpick_RCM dumps these too |
 | **TrophyNX** (optional) | it shows the achievements; TrophyScout writes lists for it |
-| Internet on the console (optional) | to get a game's Steam list from TrophyScout itself (**R** on the game list) and updates (**ZL**) |
+| Internet on the console (optional) | to get a game's Steam list from TrophyScout itself (**R** on the game list), a PlayStation port's trophy names (TrueTrophies, on its own when the hook is a PlayStation trophy hook) and updates (**ZL**) |
 | A PC (optional) | for other stores' lists (`tools/fetch_list.py`, Python 3) and the PC checks |
 
 Your keys are only read, never logged or uploaded. Never share them, and never put a key in an issue or a pull request.
