@@ -1,11 +1,11 @@
-# Console test checklist (TrophyScout 0.16.7)
+# Console test checklist (TrophyScout 0.16.12)
 
 Everything below was built and checked on the PC (corpus table, emulator) but never run in a game. One pass on the
 Switch turns each line into a yes or a no. Tick the box, and note the result beside it.
 
 ## Before starting
 
-- [ ] TrophyScout **0.16.7** NRO on the SD (`sdmc:/switch/TrophyScout.nro`).
+- [ ] TrophyScout **0.16.12** NRO on the SD (`sdmc:/switch/TrophyScout.nro`).
 - [ ] TrophyNX **0.38.1 or later** with its live module (0.33.1 or later). Older versions don't read `_hook_rule` and
       let a hook-only list hide the game's own list.
 - [ ] Atmosphère's cheat service on (the `-` check reads memory through it).
@@ -82,6 +82,17 @@ SUPERHOT gets 0x10801 (no session left) and still unlocks through memory. Check 
 - [ ] **Cocoon** (resync): load a save, then press `-`. The `Resync` line shows calls started = returned, with no
       warning.
 
+## 8. Newer finders and lists (0.16.8–0.16.12)
+
+- [ ] **Updater** (0.16.8): ZL on the game list offers the latest release, downloads it and restarts into it; a
+      failed download leaves the old `.nro` in place.
+- [ ] **Phoenix Wright: Ace Attorney Trilogy** `0100CB000A142000` build 4CF85F82 (0.16.9): hook on
+      `TrophyCtrl.set_tropthy` (main+0x986180, w1). Start a new game: `First Steps` (id 26) should be recorded.
+- [ ] **Undertale** `010080B00AD66000` build 24DB41FC (0.16.10, 0.16.12): GameMaker VM hook on script 243
+      `trophy_unlock`. Earn the first one (`ruins`): recorded by name, and named from the TrueTrophies list.
+- [ ] **TrueTrophies list on the console** (0.16.11): after analyzing Persona 4 Golden with no list on the SD,
+      `lists/010062B01525C000.txt` is fetched (50 trophies) and `TROPHY_34` is named "The Other Self".
+
 ## Results
 
 | # | Game | Result | Notes |
@@ -95,3 +106,7 @@ SUPERHOT gets 0x10801 (no session left) and still unlocks through memory. Check 
 | 6 | GTA Trilogy | | |
 | 6 | Sifu / Poppy Playtime | | |
 | 7 | Graveyard Keeper 2 (direct report) | | status: |
+| 8 | Updater | | |
+| 8 | Phoenix Wright Trilogy | | |
+| 8 | Undertale | | |
+| 8 | TrueTrophies list (P4G) | | |
