@@ -6154,11 +6154,14 @@ bool mergeList(const std::string& existing, const Result& r, const std::string& 
                 continue;
             }
         }
-        // The same achievement in the list: same id, or same name (lists usually take the PC names).
+        // The same achievement in the list: same id, or same name (lists usually take the PC names), or the list's
+        // "steam" API name is the hook's id (lists made from Steam; TrophyNX's layerHookDef matches the same way).
         json::Value* same = nullptr;
         for (auto& e : achs->items) {
+            const std::string steam = matchKey(e.text("steam"));
             if (e.text("id") == slug || (!matchKey(e.text("name")).empty() && matchKey(e.text("name")) == matchKey(pretty)) ||
-                (!a.display.empty() && matchKey(e.text("id")) == matchKey(a.name))) {
+                (!a.display.empty() && matchKey(e.text("id")) == matchKey(a.name)) ||
+                (!steam.empty() && steam == matchKey(a.name))) {
                 same = &e;
                 break;
             }

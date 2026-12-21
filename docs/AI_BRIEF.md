@@ -1,7 +1,7 @@
 # TrophyScout — brief for another AI
 
 Written to hand this project to another assistant without the history. Everything below is the state at
-version **0.16.13** (Dec 2026); the per-finder details are in [HOOK_FINDERS.md](HOOK_FINDERS.md). For the quick
+version **0.16.14** (Dec 2026); the per-finder details are in [HOOK_FINDERS.md](HOOK_FINDERS.md). For the quick
 orientation (commands, source map, rules) read [../CLAUDE.md](../CLAUDE.md) first. "Tested in-game" means checked on a real console; everything else is checked
 on a PC only.
 
@@ -79,8 +79,8 @@ read it:
   holds a `u32` call counter, a last-name hash when hooking by name, then one bit per achievement (packed).
   When tight: counter on a 4-byte boundary, then no hash, then fewer ids.
 - **The TrophyNX list:** one `memory` rule per achievement (`u8`, `cmp "&"`, the bit's mask), **merged** into
-  the existing list since 0.15 (`source/json.cpp` keeps key order and number text). A matched achievement (same
-  id or name) keeps its rule and gets the hook's beside it as `_hook_rule`, which TrophyNX 0.38.1+ reads (either
+  the existing list since 0.15 (`source/json.cpp` keeps key order and number text). A matched achievement (same id, name, or its `"steam"` name = the hook's id, since 0.16.14;
+  before only id or name) keeps its rule and gets the hook's beside it as `_hook_rule`, which TrophyNX 0.38.1+ reads (either
   rule unlocks); one without a rule takes it (`_hook_filled`); the rest are appended with
   `"_source": "trophyscout-hook"`. A list the hook created alone (`"created_list": true`) is laid by TrophyNX
   0.38.1+ over the game's built-in or downloaded list (matched by id, name or `"steam"`) instead of hiding it.
